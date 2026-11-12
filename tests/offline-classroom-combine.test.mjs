@@ -17,7 +17,10 @@ function fixture(device = 'SYNTHETIC-device-A', n = 1) {
 const run = (out, files, extra=[]) => spawnSync(process.execPath,[cli.pathname,'--out',out,...extra,...files],{encoding:'utf8'});
 async function sandbox() {return mkdtemp(path.join(tmpdir(),'SYNTHETIC combine spaces '));}
 async function archive(root,name,manifest,extra=[], transform = x=>x) {
- const b=transform(zipStore([{name:'classroom-export-manifest.json',data:JSON.stringify(manifest)},...extra]));
+ // Real exports always ship a hash-listed lineage; these fixtures have no trials, so it is empty but present.
+ const lineage=Buffer.from(JSON.stringify({schemaVersion:1,participants:[],samples:[],training:[],runs:[],practice:[]}));
+ manifest={...manifest,files:[...(manifest.files??[]),{name:'classroom-lineage.json',bytes:lineage.length,sha256:digest(lineage)}]};
+ const b=transform(zipStore([{name:'classroom-export-manifest.json',data:JSON.stringify(manifest)},{name:'classroom-lineage.json',data:lineage},...extra]));
  const file=path.join(root,name); await writeFile(file,b); return {file,b};
 }
 const json = async file => JSON.parse(await readFile(file,'utf8'));
