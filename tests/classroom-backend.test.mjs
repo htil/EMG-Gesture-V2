@@ -137,8 +137,9 @@ test('classroom corrupt frozen settings cannot fall back to mutable defaults',as
 
 test('saved official retry cannot sanitize a conflicting purpose or missing classroom identity',async()=>{
  const r=root(),e=(await create(r,{capturesMin:1,capturesMax:1,obstacleCount:2})).body,p=(await call(r,'POST','/participants/generate',{experimentId:e.id,count:1,isTestParticipant:true})).body.participants[0],j=(await call(r,'POST','/join',{id:p.id})).body,c=(...args)=>call(r,...args);
- const f=await prepareMeasured(c,j);await f.ok('POST','/runs',{id:p.id,run:f.run});
- for(const mutate of [x=>x.purpose='practice',x=>delete x.classroom,x=>x.expectedTrialCount=20,x=>x.runOwner.classroomId='other']){const bad=structuredClone(f.run);mutate(bad);assert.equal((await c('POST','/runs',{id:p.id,run:bad})).status,409);}
+ const f=await prepareMeasured(c,j);const post=run=>c('POST','/collection',{id:p.id,items:[{kind:'run',record:run}]});assert.equal((await post(f.run)).status,200);
+ assert.equal((await post(f.run)).status,200,'exact retry is acknowledged');
+ for(const [i,mutate] of [x=>x.purpose='practice',x=>delete x.classroom,x=>x.expectedTrialCount=20,x=>x.runOwner.classroomId='other'].entries()){const bad=structuredClone(f.run);mutate(bad);assert.equal((await post(bad)).status,409,'mutation '+i);}
 });
 
 test('flow5 readback fails closed on corrupt archived record and allows new rest after completion',async()=>{
@@ -155,4 +156,13 @@ test('device identity persists, label is admin-only, ID cannot be patched',async
  assert.equal((await call(r,'PATCH','/device',{label:'Surface 01'})).status,200);
  const b=await call(r,'GET','/device');assert.equal(b.body.device.deviceId,id);assert.equal(b.body.device.label,'Surface 01');
  assert.equal((await call(r,'PATCH','/device',{deviceId:'replacement'})).status,400);
+});
+
+test('classroom runs cannot be saved through the legacy /runs endpoint (it is not part of the export lineage)',async()=>{
+ const r=root(),e=(await create(r,{capturesMin:1,capturesMax:1,obstacleCount:2})).body,p=(await call(r,'POST','/participants/generate',{experimentId:e.id,count:1,isTestParticipant:true})).body.participants[0],j=(await call(r,'POST','/join',{id:p.id})).body,c=(...args)=>call(r,...args);
+ const f=await prepareMeasured(c,j);
+ const legacy=await c('POST','/runs',{id:p.id,run:f.run});
+ assert.equal(legacy.status,409,'legacy endpoint must fail closed for classroom participants');assert.match(legacy.body.error,/collection/i);
+ await f.ok('POST','/collection',{id:p.id,items:[{kind:'run',record:f.run}]}); // the supported path still works
+ const zip=await c('GET',`/export/${e.id}/collection`);assert.equal(zip.status,200);
 });

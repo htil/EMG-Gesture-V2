@@ -1259,6 +1259,8 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const id = normalizeId(body.id);
         const participant = state.participants.find((entry) => entry.id === id);
         if (!participant) throw Object.assign(new Error('That ID was not recognized.'), { status: 404 });
+        // Classroom evidence is exported only from the collection lineage; a run accepted here would never reach an export.
+        if(isClassroom(participant))conflict('Classroom game runs must be saved through /collection so they appear in the export lineage.');
         validatePilotRun(body.run,participant);
         const stored = sanitizeStoredRun(body.run, participant);
         if (!stored) throw Object.assign(new Error('That game result does not belong to this session.'), { status: 400 });
