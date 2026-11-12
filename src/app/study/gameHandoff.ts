@@ -14,6 +14,9 @@ export interface GestureTestOutcome {
   endedAt?: number | null;
   inferenceStartedAt?: number | null;
   inferenceEndedAt?: number | null;
+  /** Classroom protocol only: the exact 2 s samples the classifier saw, and what it computed from them. */
+  evaluationWindow?: import('./evaluationEvidence').EvaluationWindowEvidence | null;
+  diagnostics?: import('./evaluationEvidence').PredictionDiagnostics | null;
   attemptId: string;
   expectedGestureId: string;
   expectedGestureName: string;
@@ -63,6 +66,7 @@ export interface GameRunHandoff {
 }
 
 export interface StoredGameRun extends GameRunHandoff {
+  instrumentation?: unknown; // classroom protocol: software, classifier and preprocessing snapshot
   id: string;
   sessionId?: string;
   round: number;

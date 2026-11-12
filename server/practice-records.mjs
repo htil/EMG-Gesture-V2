@@ -1,4 +1,5 @@
 import {isClassroom,canonical,validateClassroomGame} from './classroom-protocol.mjs';
+import { retainRunInstrumentation, retainOutcomeEvidence, retainCaptureTiming, evaluationHashes } from './classroom-instrumentation.mjs';
 import { restCalibration, sameCalibration } from '../src/app/study/frozenCalibration.mjs';
 import { PRACTICE_REST_MS, validatePracticePoints, withPracticeTiming } from '../src/app/study/practice.mjs';
 
@@ -73,6 +74,7 @@ export function sanitizePracticeRecord(input, participant, records = [], {practi
     if (!gestures.includes(input.gestureId) || input.triggerMode !== (cuedRest ? 'button' : input.condition) || !centerValid
       || (wristFlow && !halfOpenCenter)) reject('Practice capture needs a complete recorder window and matching trigger metadata.');
     if (halfOpenCenter) Object.assign(output, { centerDurationMs: 2000, captureAttemptId: input.captureAttemptId });
+    if (classroomFlow) output.captureTiming = retainCaptureTiming({ captureTiming: input.captureTiming, triggeredAt: input.triggeredAt, recordingStartedAt: input.points?.[0]?.time, recordingEndedAt: input.completedAt, firstCrossingAt: input.firstCrossingAt }, input.condition);
     Object.assign(output, { restId: input.restId, gestureId: input.gestureId,
       gestureName: { 'wrist-up': 'Wrist up', 'wrist-down': 'Wrist down', pinch: 'Pinch', squeeze: 'Squeeze', relax: 'Relax' }[input.gestureId],
       triggerMode: input.triggerMode, triggeredAt: input.triggeredAt, completedAt: input.completedAt, preTriggerPointCount: input.preTriggerPointCount,
@@ -110,11 +112,13 @@ export function sanitizePracticeRecord(input, participant, records = [], {practi
           if(input.modelRevisionId!==training.id||input.runKind!=='practice')reject('Practice model/run purpose mismatch.',409);
           validateClassroomGame(input,participant,practiceSequence,'practice',training.id,input.attemptId);
           for(const k of ['protocolVersion','expectedTrialCount','trialSequence','runId','runKind','completionStatus','modelRevisionId','runOwner','startedAt','endedAt','streamReady'])output[k]=input[k];
+          output.instrumentation=retainRunInstrumentation(input);output.evaluationHashes=evaluationHashes(input);
         }
         Object.assign(output, { trainingId: input.trainingId, gameScore: input.gameScore, difficulty: input.difficulty.slice(0, 80),
           outcomes: input.outcomes.map(item => ({ attemptId: item.attemptId, expectedGestureId: item.expectedGestureId,
             expectedGestureName: item.expectedGestureName, result: item.result,
             predictedGestureId: item.predictedGestureId, predictedGestureName: item.predictedGestureName,
+            ...(classroomFlow ? retainOutcomeEvidence(item) : {}),
             ...Object.fromEntries(outcomeMetadataFields.filter(key => item[key] !== undefined).map(key => [key, item[key]])) })),
           obstacleSuccess: typeof input.obstacleSuccess === 'boolean' ? input.obstacleSuccess : null });
       }

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'path'
 import tailwindcss from '@tailwindcss/vite'
@@ -64,7 +65,18 @@ function figmaAssetResolver() {
   }
 }
 
+// Embedded so every saved classroom run names the exact source it was built from.
+function buildInfo() {
+  try {
+    const git = (args: string[]) => execFileSync('git', args, { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim()
+    return { commit: git(['rev-parse', 'HEAD']), dirty: git(['status', '--porcelain', '--untracked-files=no']).length > 0, source: 'git-at-build' }
+  } catch {
+    return { commit: 'unknown', dirty: null, source: 'git-unavailable' }
+  }
+}
+
 export default defineConfig({
+  define: { __EMG_BUILD__: JSON.stringify(buildInfo()) },
   plugins: [
     studyApiPlugin(path.resolve(__dirname, 'data')),
     serveGameModels(),

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {dispatchStudyRequest} from '../../server/study-api.mjs';
+import {syntheticWindow,syntheticDiagnostics} from './classroom-instrumentation-fixture.mjs';
 const require=createRequire(import.meta.url), React=require('react'),{act,create}=require('react-test-renderer');
 const root=new URL('../../',import.meta.url).pathname;
 const text=n=>typeof n==='string'?n:(n.children??[]).map(text).join('');
@@ -51,7 +52,7 @@ async function mount(t,condition='button',{gate=false,captures=6,trials=10}={}) 
   await advance(3000);await Promise.race([m.exports.whenCollectionSaved().catch(()=>{}),new Promise(r=>setImmediate(r))]);await advance(500);
   fs.rmSync(data,{recursive:true,force:true});Date.now=original;globalThis.setInterval=oi;globalThis.clearInterval=oc;});
  await advance(50);await chooseMock();
- return {...f,p,whenSaved:()=>m.exports.whenCollectionSaved(),whenPracticeSaved:()=>m.exports.whenPracticeSaved(),emitGame:handoff=>settle(()=>m.exports.submitGameRun(handoff)),get renderer(){return renderer;},click,button,advance,writes,settle,switchParticipant:async(next,{leave=true}={})=>{
+ return {...f,p,whenSaved:()=>m.exports.whenCollectionSaved(),whenPracticeSaved:()=>m.exports.whenPracticeSaved(),emitGame:handoff=>settle(()=>m.exports.submitGameRun({...handoff,outcomes:handoff.outcomes.map(o=>o.result==='recording_failure'||o.evaluationWindow!==undefined?o:{...o,evaluationWindow:syntheticWindow(o),diagnostics:syntheticDiagnostics(o)})})),get renderer(){return renderer;},click,button,advance,writes,settle,switchParticipant:async(next,{leave=true}={})=>{
   // Same app instance, module state, browser storage, fetch and server: what a real Surface does between participants.
   if(leave&&button('Leave'))await click('Leave');
   const exp=await call('POST','/experiments',{name:'Second synthetic classroom',protocolVersion:'classroom-between-subject-v1',classroomId:'class-'+next+'-2',classroomSessionId:'meeting-2',assignedCondition:next,repetitions:1,capturesMin:captures,capturesMax:captures,obstacleCount:trials},true);assert.equal(exp.status,201,JSON.stringify(exp));

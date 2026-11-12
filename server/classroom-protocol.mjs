@@ -1,3 +1,4 @@
+import { validateRunEvidence } from './classroom-instrumentation.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -63,6 +64,7 @@ export function validateClassroomGame(run,participant,sequence,purpose,modelRevi
   if(o.result==='recording_failure')continue;
   if(!Number.isFinite(o.recordingStartedAt)||!Number.isFinite(o.recordingEndedAt)||o.recordingStartedAt<o.cueAt||o.recordingEndedAt-o.recordingStartedAt!==2000||o.recordingEndedAt>run.endedAt||!Number.isInteger(o.sampleCount)||o.sampleCount<2||!Number.isFinite(o.inferenceStartedAt)||!Number.isFinite(o.inferenceEndedAt)||o.inferenceStartedAt<o.recordingEndedAt||o.inferenceEndedAt<o.inferenceStartedAt||o.inferenceEndedAt>run.endedAt)fail('Sample-backed 2000ms classroom trial window required.');
  }
+ validateRunEvidence(run);
  if(run.completionStatus==='complete'&&(run.streamReady!==true||(!['live','mock'].includes(run.signalSource))||(run.signalSource!=='live'&&participant.is_test_participant!=='true')))fail('Active live source required for classroom game.');
 }
 export function createClassroomExperiment(dataDir,body,experiments){

@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { zipStore } from '../server/zip-store.mjs';
 import { dispatchStudyRequest } from '../server/study-api.mjs';
 import { practiceFixture, postPractice, prepareMeasured } from './support/classroom-backend-fixture.mjs';
+import { instrumentRun } from './support/classroom-instrumentation-fixture.mjs';
 
 const cli = new URL('../scripts/combine-classroom-exports.mjs', import.meta.url).pathname;
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
@@ -152,13 +153,13 @@ async function realStore(root, label, condition, nParticipants, { practiceGame =
       for (const x of [f.rest, ...f.captures, f.training, f.game, f.completed]) await postPractice(c, j, x);
       expected.push({ id: p.id, kind: 'practice', n: f.game.outcomes.length, runId: f.game.id });
       const m = await prepareMeasured(c, j, { skip: false });
-      m.run.outcomes[0].result = 'correct'; m.run.outcomes[0].predictedGestureId = m.run.outcomes[0].expectedGestureId;
+      m.run.outcomes[0].result = 'correct'; m.run.outcomes[0].predictedGestureId = m.run.outcomes[0].expectedGestureId; instrumentRun(m.run);
       await m.ok('POST', '/collection', { id: p.id, items: [{ kind: 'run', record: m.run }, { kind: 'checkpoint', record: { ...m.scope, stage: 'results', trials: m.trials } }] }); await m.ok('POST', '/progress', { id: p.id, ...m.scope, trials: m.trials });
       expected.push({ id: p.id, kind: 'measured', n: m.run.outcomes.length, runId: m.run.runId, run: m.run });
     } else {
       const m = await prepareMeasured(c, j);
       m.run.outcomes[0].result = 'correct'; m.run.outcomes[0].predictedGestureId = m.run.outcomes[0].expectedGestureId;
-      m.run.outcomes[1].result = 'wrong'; m.run.outcomes[1].predictedGestureId = m.run.outcomes[1].expectedGestureId === 'wrist-up' ? 'wrist-down' : 'wrist-up';
+      m.run.outcomes[1].result = 'wrong'; m.run.outcomes[1].predictedGestureId = m.run.outcomes[1].expectedGestureId === 'wrist-up' ? 'wrist-down' : 'wrist-up'; instrumentRun(m.run);
       await m.ok('POST', '/collection', { id: p.id, items: [{ kind: 'run', record: m.run }, { kind: 'checkpoint', record: { ...m.scope, stage: 'results', trials: m.trials } }] }); await m.ok('POST', '/progress', { id: p.id, ...m.scope, trials: m.trials });
       expected.push({ id: p.id, kind: 'measured', n: m.run.outcomes.length, runId: m.run.runId, run: m.run });
     }
@@ -188,7 +189,7 @@ test('REAL-format exports from two independent Surfaces (several participants, p
   assert.equal(new Set(trials.map(t => t.identity)).size, trials.length);
   const out2 = path.join(d, 'out-reversed'); assert.equal(run(out2, [fb, fa]).status, 0);
   for (const f of ['trials.json', 'trials.csv', 'participants.json', 'rounds.json', 'combined-manifest.json']) assert.equal(sha(fs.readFileSync(path.join(out, f))), sha(fs.readFileSync(path.join(out2, f))), `${f}: real-format output reproducible for either input order`);
-  assert.deepEqual(readJson(path.join(out, 'combined-manifest.json')).counts, { participants: 4, rounds: 4, trials: 14, measuredTrials: 8, practiceTrials: 6 });
+  assert.deepEqual(readJson(path.join(out, 'combined-manifest.json')).counts, { participants: 4, rounds: 4, trials: 14, measuredTrials: 8, practiceTrials: 6, trialsWithEvidence: 14, trialsWithoutEvidence: 0, evaluationWindowSamples: 560, trainingCaptures: 12 });
   assert.equal(sha(fs.readFileSync(fa)), sha(A.zip)); assert.equal(sha(fs.readFileSync(fb)), sha(B.zip));
 });
 

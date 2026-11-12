@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { connectGanglion as connectGanglionDevice, isWebBluetoothAvailable, type GanglionConnection } from './ganglion';
+import { EMG_SIGNAL_MULTIPLIER, FEATURE_WINDOW_MS, FEATURE_SIGNAL_SCALE } from './pipeline/signalConstants';
 
 export type SignalPoint = {
   time: number;
@@ -40,10 +41,7 @@ type UseSignalSourceResult = {
   getDisplayValueForNormalizedActivity: (normalizedValue: number) => number;
 };
 
-const EMG_SIGNAL_MULTIPLIER = 10_000_000;
 const LIVE_RENDER_INTERVAL_MS = 100;
-const FEATURE_WINDOW_MS = 75;
-const FEATURE_SIGNAL_SCALE = 30000;
 const RECORDING_WINDOW_MS = 5000;
 const ACTIVITY_REFERENCE_WINDOW_MS = 8000;
 const BASELINE_PERCENTILE = 0.2;

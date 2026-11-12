@@ -10,7 +10,7 @@ import type {
   TrainingSessionData,
 } from './types';
 import { getConfidenceStatus, getMatchStatus } from './confidence';
-import { extractEmgFeatures, getFeatureSetKeys } from './featureExtraction';
+import { DEFAULT_FEATURE_SET_ID, extractEmgFeatures, getFeatureSetKeys } from './featureExtraction';
 import { formatPredictionTimestamp } from './formatTimestamp';
 import type { EmgSample, PredictionRecord } from './types';
 
@@ -50,6 +50,17 @@ const MIN_LABELS = 2;
 const MIN_SUPPORT_THRESHOLD = 0.56;
 const MIN_SUPPORT_MARGIN = 0.1;
 const MAX_NEAREST_DISTANCE = 5.2;
+
+/** Read-only description of the constants actually used above, recorded with every evaluation run. */
+export function describeClassifier(featureSetId?: Parameters<typeof getFeatureSetKeys>[0]) {
+  return {
+    type: 'knn' as const, k: KNN_K, minLabels: MIN_LABELS, minSupportThreshold: MIN_SUPPORT_THRESHOLD, minSupportMargin: MIN_SUPPORT_MARGIN, maxNearestDistance: MAX_NEAREST_DISTANCE,
+    weighting: 'inverse-distance' as const, distance: 'euclidean' as const, normalization: 'z-score-per-feature (training-set mean/population SD, SD floor 1e-6)' as const,
+    featureSetId: featureSetId ?? DEFAULT_FEATURE_SET_ID, featureKeys: [...getFeatureSetKeys(featureSetId)] as string[],
+    units: { confidence: 'percent, 0-99', support: 'percent', supportMargin: 'percent (winner minus runner-up)', nearestDistance: 'z-scored feature-space distance',
+      abstention: 'unknown if support < minSupportThreshold (fraction) OR margin < minSupportMargin (fraction) OR nearestDistance > maxNearestDistance' },
+  };
+}
 
 function featureVectorFromEmgFeatures(features: EmgFeatures, featureKeys: FeatureKey[]): FeatureVector {
   return featureKeys.map((key) => features[key]);
@@ -215,6 +226,7 @@ function predictKnn(model: BuiltKnnModel, values: number[]) {
     nearestNeighbors: nearestNeighbors.map((sample) => {
       const weight = 1 / Math.max(sample.distance, 1e-6);
       return {
+        sampleId: sample.sourceSample.id,
         gestureId: sample.label,
         gestureName: model.gestures.find((gesture) => gesture.id === sample.label)?.name ?? sample.label,
         distance: Number(sample.distance.toFixed(4)),

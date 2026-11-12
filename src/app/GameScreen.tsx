@@ -12,6 +12,7 @@ import {
 } from './study/gameHandoff';
 import { recognitionResult } from './study/recognition';
 import { inferenceWindow, validateOfficialSequence, validateBalancedSequence } from './study/evaluationProtocol.mjs';
+import { evaluationEvidence, type EvaluationEvidence, type PredictionLike } from './study/evaluationEvidence';
 import type { Gesture } from './pipeline';
 import GameGuide from './GameGuide';
 import type { TutorialBeat } from '../../game/main.js';
@@ -45,6 +46,7 @@ interface GamePrediction {
   predictedGestureId: string;
   predictedGestureName: string;
   confidence: number;
+  debug?: PredictionLike['debug'];
 }
 
 function arrowHead(tip: { x: number; y: number }, tail: { x: number; y: number }, length = 18) {
@@ -375,7 +377,7 @@ function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComple
   const openRecoveryPauseRef = useRef<{ startedAt: number; reason: string } | null>(null);
   const runIdRef = useRef(`${runKind}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`);
   const submittedRef = useRef(false);
-  const trialMetadataRef = useRef(new Map<string, {trialIndex:number;cueAt:number;latestSampleAt?:number|null;recordingStartedAt?:number|null;recordingEndedAt?:number|null;inferenceStartedAt?:number;inferenceEndedAt?:number;sampleCount?:number}>());
+  const trialMetadataRef = useRef(new Map<string, {trialIndex:number;cueAt:number;latestSampleAt?:number|null;recordingStartedAt?:number|null;recordingEndedAt?:number|null;inferenceStartedAt?:number;inferenceEndedAt?:number;sampleCount?:number} & Partial<EvaluationEvidence>>());
   const containerRef = useRef<HTMLDivElement>(null);
   const [debugKeyboardEnabled, setDebugKeyboardEnabled] = useState(true);
   const debugKeyboardEnabledRef = useRef(true);
@@ -532,6 +534,8 @@ function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComple
               try { prediction = window.complete ? predictWindowRef.current?.(window.points) ?? null : null; }
               catch { prediction = null; }
               if (metadata) metadata.inferenceEndedAt = Date.now();
+              // Evidence only: copied after inference is stamped; never read back by the game or classifier.
+              if (metadata && classroom) Object.assign(metadata, evaluationEvidence(window, metadata.cueAt, prediction));
               predictionsRef.current.set(nextState.encounterId, prediction);
 
               if (prediction && gestures) {

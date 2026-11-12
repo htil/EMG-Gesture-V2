@@ -54,6 +54,7 @@ import {
 import { DEFAULT_DIFFICULTY, registerGameRunListener, type StoredGameRun, type GameRunOwner } from './gameHandoff';
 import SampleGraphPanel from './SampleGraphPanel';
 import { INFERENCE_WINDOW_MS } from './evaluationProtocol.mjs';
+import { runInstrumentation } from './instrumentation';
 import ResultsPanel from './ResultsPanel';
 import GuidedPractice from './GuidedPractice';
 import PracticeGuide from './PracticeGuide';
@@ -832,6 +833,8 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   const logRef = useRef<CollectionContext | null>(null);
   const handledSegment = useRef<typeof completedSegment>(null);
   const openCapture = useRef<{ sampleId: string; gestureId: string; gestureName: string; started: boolean } | null>(null);
+  // Wall-clock moments of the Button procedure, kept only to be archived with the sample (never read by the recorder).
+  const captureTimingRef = useRef(new Map<string, { buttonPressedAt: number; countdownMs: number; countdownStartedAt: number; countdownScheduledEndAt: number; countdownEndedAt: number | null; triggerRequestedAt: number | null }>());
   const reportedSignalError = useRef('');
   const revisionRef = useRef<string | null>(session?.modelRevisionId ?? null);
   const finishToken = useRef(0);
@@ -869,6 +872,8 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     const current = sessionRef.current;
     if (submissionOperation.current || recoveryBlocked.current || trainingOperation.current || lockOperation.current || current?.protocolState?.lock && modeRef.current !== 'rehearsal' || !current || !manualTrigger || !armed || countdownEndsAt !== null || isRecording) return;
     const sampleId = collectionId('sample');
+    const pressedAt = Date.now();
+    captureTimingRef.current.set(sampleId, { buttonPressedAt: pressedAt, countdownMs, countdownStartedAt: pressedAt, countdownScheduledEndAt: pressedAt + countdownMs, countdownEndedAt: countdownMs <= 0 ? pressedAt : null, triggerRequestedAt: null });
     const next = {
       sampleId,
       gestureId: gesture.id,
@@ -884,7 +889,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
       setPendingManualStart(true);
       return;
     }
-    setCountdownEndsAt(Date.now() + countdownMs);
+    setCountdownEndsAt(pressedAt + countdownMs);
   }, [armed, countdownEndsAt, countdownMs, gesture.id, gesture.name, isRecording, manualTrigger]);
 
   useEffect(() => {
@@ -902,7 +907,11 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
       window.clearInterval(timer);
       setCountdownEndsAt(null);
       setCountdownRemainingMs(0);
-      if (openCapture.current) openCapture.current.started = true;
+      if (openCapture.current) {
+        openCapture.current.started = true;
+        const timing = captureTimingRef.current.get(openCapture.current.sampleId);
+        if (timing && timing.countdownEndedAt === null) timing.countdownEndedAt = Date.now();
+      }
       setSession((current) => (
         current?.openCapture
           ? { ...current, openCapture: { ...current.openCapture, phase: 'recording' } }
@@ -922,6 +931,8 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     if (!pendingManualStart || !armed || !openCapture.current) return;
     const timer = window.setTimeout(() => {
       if (!openCapture.current) return;
+      const timing = captureTimingRef.current.get(openCapture.current.sampleId);
+      if (timing) timing.triggerRequestedAt = Date.now();
       setManualTriggerToken(token => token + 1);
       setCaptureTimerOn(true);
       setPendingManualStart(false);
@@ -965,8 +976,19 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
         setNotice('The delayed center could not be associated with raw context. Retry with a new opportunity.');
         return;
       }
+      const classroomTiming = current.protocolVersion === CLASSROOM_PROTOCOL;
+      const timingEntry = openCapture.current ? captureTimingRef.current.get(openCapture.current.sampleId) : undefined;
+      if (classroomTiming && completedSegment.triggerMode === 'button' && (!timingEntry || timingEntry.countdownEndedAt === null || timingEntry.triggerRequestedAt === null)) {
+        // Never save a Button sample whose press/countdown times are unknown, and never invent them.
+        acknowledgeCompletedSegment();
+        cancelOpenCapture('Button timing was unavailable, so no sample was saved. Capture again.');
+        retryOfAttempt.current = completedSegment.attemptId;
+        setNotice('The capture timing could not be recorded, so this example was not saved. Capture it again.');
+        return;
+      }
       const open = openCapture.current;
       // Retry lineage belongs to the accepted opportunity, not subsequent cues.
+
       retryOfAttempt.current = undefined;
       openCapture.current = null;
       sawRecording.current = false;
@@ -1001,6 +1023,15 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
         preTriggerPointCount: completedSegment.preTriggerPointCount,
         calibration: completedSegment.calibration ?? null,
         firstCrossingAt: completedSegment.firstCrossingAt ?? null,
+        ...(classroomTiming ? { captureTiming: {
+          schemaVersion: 1, mode: completedSegment.triggerMode, clock: 'Date.now',
+          buttonPressedAt: timingEntry?.buttonPressedAt ?? null, countdownMs: timingEntry?.countdownMs ?? null,
+          countdownStartedAt: timingEntry?.countdownStartedAt ?? null, countdownScheduledEndAt: timingEntry?.countdownScheduledEndAt ?? null,
+          countdownEndedAt: timingEntry?.countdownEndedAt ?? null, triggerRequestedAt: timingEntry?.triggerRequestedAt ?? null,
+          triggeredAt: completedSegment.triggeredAt, recordingStartedAt: points[0]?.time ?? completedSegment.triggeredAt, recordingEndedAt: completedSegment.completedAt,
+          thresholdOnsetAt: completedSegment.triggerMode === 'threshold' ? completedSegment.firstCrossingAt ?? null : null,
+          thresholdTriggerAt: completedSegment.triggerMode === 'threshold' ? completedSegment.triggeredAt : null,
+        } } : {}),
         pointCount: points.length,
         points,
         signalSource: context.signalSource,
@@ -1151,7 +1182,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     }
     const run: StoredGameRun = {
       ...(current.protocolVersion===CLASSROOM_PROTOCOL?{protocolVersion:CLASSROOM_PROTOCOL,expectedTrialCount:handoff.expectedTrialCount,
-        trialSequence:handoff.trialSequence,runOwner:handoff.runOwner,purpose:modeRef.current==='rehearsal'?'practice':'measured',classroom:current.classroom}:{}),
+        trialSequence:handoff.trialSequence,runOwner:handoff.runOwner,purpose:modeRef.current==='rehearsal'?'practice':'measured',classroom:current.classroom,instrumentation:runInstrumentation()}:{}),
       runKind: handoff.runKind ?? (modeRef.current === 'rehearsal' ? 'practice' : current.runs.some(r=>r.condition===current.condition && r.round===current.round && r.runKind==='official' && r.completionStatus==='complete') ? 'replay' : 'official'),
       completionStatus: handoff.completionStatus ?? 'complete',
       runId: handoff.runId,

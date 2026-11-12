@@ -35,6 +35,7 @@ export interface ModelClassDebugSummary {
 }
 
 export interface NeighborDebug {
+  sampleId?: string; // training example this neighbor is; evidence only, never used for prediction
   gestureId: string;
   gestureName: string;
   distance: number;

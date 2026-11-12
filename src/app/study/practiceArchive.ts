@@ -167,7 +167,8 @@ export class PracticeArchive {
           captureProcedure: this.rest.condition,
           triggeredAt: sample.triggeredAt, completedAt: sample.recordingEndedAt, preTriggerPointCount: sample.preTriggerPointCount,
           ...(sample.centerDurationMs !== undefined ? { centerDurationMs: sample.centerDurationMs, captureAttemptId: sample.attemptId } : {}),
-          ...(sample.calibration !== undefined ? { calibration: sample.calibration, firstCrossingAt: sample.firstCrossingAt ?? null } : {}) }));
+          ...(sample.calibration !== undefined ? { calibration: sample.calibration, firstCrossingAt: sample.firstCrossingAt ?? null } : {}),
+          ...((sample as { captureTiming?: unknown }).captureTiming !== undefined ? { captureTiming: (sample as { captureTiming?: unknown }).captureTiming } : {}) }));
       } else if (item.kind === 'event') {
         const event = item.record;
         void this.enqueue(event.type === 'sample_deleted'
@@ -185,7 +186,7 @@ export class PracticeArchive {
         void this.enqueue(this.record('game', { id: run.id, trainingId: run.modelRevisionId, sampleIds: training?.sampleIds ?? [],
           ...(this.rest.flowVersion===5?{protocolVersion:run.protocolVersion,expectedTrialCount:run.expectedTrialCount,trialSequence:run.trialSequence,
             runId:run.runId,runKind:run.runKind,completionStatus:run.completionStatus,modelRevisionId:run.modelRevisionId,runOwner:run.runOwner,
-            startedAt:run.startedAt,endedAt:run.endedAt,streamReady:run.streamReady}:{}),
+            startedAt:run.startedAt,endedAt:run.endedAt,streamReady:run.streamReady,instrumentation:run.instrumentation}:{}),
           gameScore: run.gameScore, difficulty: run.difficulty, outcomes: run.outcomes,
           obstacleSuccess: run.obstacleSuccess ?? null }));
       }

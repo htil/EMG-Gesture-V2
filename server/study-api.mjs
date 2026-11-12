@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import {readDevice,patchDevice,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
+import { retainRunInstrumentation, retainOutcomeEvidence, retainCaptureTiming, evaluationHashes, serverSoftware, canonicalJson as instrumentationCanonical } from './classroom-instrumentation.mjs';
 import {readFinalization,writeFinalization,commitFinalization} from './finalization-journal.mjs';
 import {readAdvance,writeAdvance,commitAdvance} from './round-advance-journal.mjs';
 import { PILOT_PROTOCOL, PREVIOUS_PILOT_PROTOCOL, HISTORICAL_PILOT_PROTOCOL, PILOT_GESTURES, isPilot, pilotRepetitions, conditionOrder, protocolSequence } from './core-protocol.mjs';
@@ -281,7 +282,7 @@ function sanitizeStoredRun(run, participant) {
       sourceRecoveryPauses: run.sourceRecoveryPauses.map(({ startedAt, endedAt, reason }) => ({ startedAt, endedAt, reason })) } : {}),
     ...(isPilot(participant) ? { runKind: run.runKind, completionStatus: run.completionStatus, runId: run.runId || run.id, invalidationReason: run.invalidationReason ?? null, startedAt: run.startedAt ?? null, endedAt: run.endedAt ?? null, generation: participantGeneration(participant), signalSource: run.signalSource, streamReady: run.streamReady, evidenceKind: isTestParticipant(participant) ? 'synthetic-test' : 'measured-live', officialSequence: run.officialSequence } : {}),
     ...classroomEvidence(participant),
-    ...(isClassroom(participant)?{participantId:participant.id,experimentId:participant.experiment_id,expectedTrialCount:run.expectedTrialCount,runOwner:run.runOwner,...(run.trialSequence===undefined?{}:{trialSequence:run.trialSequence})}:{}),
+    ...(isClassroom(participant)?{instrumentation:retainRunInstrumentation(run),evaluationHashes:evaluationHashes(run),participantId:participant.id,experimentId:participant.experiment_id,expectedTrialCount:run.expectedTrialCount,runOwner:run.runOwner,...(run.trialSequence===undefined?{}:{trialSequence:run.trialSequence})}:{}),
     id: safeToken(run.id, randomId(8, 'RUN-')),
     sessionId: safeToken(run.sessionId, ''),
     round: Number(run.round) || Number(participant.current_round) || 1,
@@ -294,6 +295,7 @@ function sanitizeStoredRun(run, participant) {
     obstacleSuccess: run.obstacleSuccess === true ? true : run.obstacleSuccess === false ? false : null,
     outcomes: run.outcomes.filter((outcome) => outcome && ATTEMPT_RESULTS.has(outcome.result)).map((outcome) => ({
       ...(outcome.trialIndex !== undefined ? { trialIndex: outcome.trialIndex, cueAt: outcome.cueAt ?? null, recordingStartedAt: outcome.recordingStartedAt ?? null, recordingEndedAt: outcome.recordingEndedAt ?? null, sampleCount: outcome.sampleCount ?? null, startedAt: outcome.startedAt ?? null, endedAt: outcome.endedAt ?? null, inferenceStartedAt: outcome.inferenceStartedAt ?? null, inferenceEndedAt: outcome.inferenceEndedAt ?? null } : {}),
+      ...(isClassroom(participant) ? retainOutcomeEvidence(outcome) : {}),
       attemptId: String(outcome.attemptId || ''),
       expectedGestureId: String(outcome.expectedGestureId || ''),
       expectedGestureName: String(outcome.expectedGestureName || ''),
@@ -1355,6 +1357,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           sampleRateHz: archived ? record.sampleRateHz : finiteNumber(record.sampleRateHz, null),
           settings: archived ? record.settings : sanitizeSettings(record.settings),
           ...(record.calibration !== undefined ? {calibration: record.calibration, firstCrossingAt: record.firstCrossingAt ?? null} : {}),
+          ...(isClassroom(participant) ? {captureTiming: retainCaptureTiming(record, participant.condition)} : {}),
         });
         // Never claim a complete acknowledgement for silently skipped legacy items.
         for (const item of items) {
@@ -1368,6 +1371,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           if(item.kind==='event' && !EVENT_TYPES.has(record.type)) conflict('Unsupported event type; nothing was acknowledged.');
           if(item.kind==='run' && !sanitizeStoredRun(record,participant)) conflict('Run condition scope mismatch; nothing was acknowledged.');
           if(item.kind==='sample') validateSampleCalibration(record,participant);
+          if(item.kind==='sample' && isClassroom(participant)) retainCaptureTiming(record,participant.condition);
           if(item.kind==='checkpoint' && !isPilot(participant)) validateTrialCalibration(record.trials,participant);
         }
         // Validate run identity across the entire batch, not just persisted runs.
@@ -1561,6 +1565,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
               sampleRateHz: finiteNumber(record.sampleRateHz, null),
               settings: sanitizeSettings(record.settings),
               ...calibrationFields,
+              ...(isClassroom(participant) ? { captureTiming: retainCaptureTiming(record, participant.condition) } : {}),
             });
           } else if (item?.kind === 'event' && record && EVENT_TYPES.has(record.type)) {
             const sessionId = safeToken(record.sessionId, '');
@@ -2229,7 +2234,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const device=readDevice(dataDir),classParticipants=mine.filter(isClassroom);
         const lineage={schemaVersion:1,participants:classParticipants.map(p=>({...presentParticipant(p,1),roundHistory:roundHistory(p)})),samples:samples.filter(s=>classParticipants.some(p=>p.id===s.participantId)),training:training.filter(s=>classParticipants.some(p=>p.id===s.participantId)),runs:runs.filter(s=>classParticipants.some(p=>p.id===s.participantId)),practice:practice.filter(s=>classParticipants.some(p=>p.id===s.participantId))};
         exportEntries.push({name:'classroom-lineage.json',data:JSON.stringify(lineage,null,2)});
-        const manifest={schemaVersion:1,exportId:crypto.randomUUID(),exportedAt:nowIso(),device:{deviceId:device.deviceId,label:device.label},classrooms:isClassroom(experiment)?[{protocolVersion:CLASSROOM_PROTOCOL,experimentId:experiment.id,...experiment.classroom}]:[],participants:classParticipants.map(p=>{
+        const manifest={schemaVersion:1,exportId:crypto.randomUUID(),exportedAt:nowIso(),device:{deviceId:device.deviceId,label:device.label},software:{server:serverSoftware()},classrooms:isClassroom(experiment)?[{protocolVersion:CLASSROOM_PROTOCOL,experimentId:experiment.id,...experiment.classroom}]:[],participants:classParticipants.map(p=>{
           const h=roundHistory(p),c=p.classroom;
           return {participantId:p.id,deviceId:c.deviceId,classroomId:c.classroomId,classroomSessionId:c.classroomSessionId,assignedCondition:c.assignedCondition,configurationId:c.configurationId,configurationDigest:c.configurationDigest,setupFingerprint:c.setupFingerprint,rounds:h.visits.map(({record:v})=>({round:v.visit,generation:v.generation,sessionId:v.sessionId,condition:v.condition,classroom:v.classroom,practice:v.practice,practiceSequence:v.practiceSequence,lock:v.lock,completedAt:v.completedAt??null}))};
         }),files:exportEntries.map(e=>({name:e.name,bytes:Buffer.byteLength(e.data),sha256:crypto.createHash('sha256').update(e.data).digest('hex')}))};

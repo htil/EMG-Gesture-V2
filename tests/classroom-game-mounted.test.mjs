@@ -74,3 +74,34 @@ test('new classroom practice emits six sample-backed outcomes and immutable laun
  for(let i=1;i<=6;i++){const encounterId='trial'+i,expectedAction=original.trialSequence[i-1]==='wrist-up'?'jump':'switch-lane';const cue=await f.tick(encounterId);await f.settle(()=>original.onQteUpdate({status:'processing',progress:1,encounterId,trialIndex:i,expectedAction,switchDirection:1}));await f.settle(()=>original.onObstacleResult({correct:false,encounterId,expectedAction,trialIndex:i}));if(i===1)assert.equal(f.runs.length,0);assert.ok(cue);}
  f.owner.sessionId='mutated';await f.settle(()=>original.onRunComplete());assert.equal(f.runs.length,1);const run=f.runs[0];assert.equal(run.completionStatus,'complete');assert.equal(run.expectedTrialCount,6);assert.equal(run.runOwner.sessionId,'dataset');assert.equal(run.outcomes.length,6);for(const o of run.outcomes){assert.equal(o.recordingEndedAt-o.recordingStartedAt,2000);assert.equal(o.sampleCount,40);assert.equal(o.result,'unknown');}
 });
+
+test('every evaluation trial archives the exact 2 s window the classifier received and the diagnostics it computed, without altering either',async t=>{
+ const received=[];let call=0;
+ const debugFor=n=>({status:n===3?'unknown':'accepted',supportMargin:40+n,nearestDistance:1.5+n,classSupports:[{gestureId:'wrist-up',gestureName:'Wrist up',support:70},{gestureId:'wrist-down',gestureName:'Wrist down',support:30}],
+  nearestNeighbors:[{sampleId:'s1',gestureId:'wrist-up',gestureName:'Wrist up',distance:1.5+n,support:60},{sampleId:'s2',gestureId:'wrist-down',gestureName:'Wrist down',distance:2.5+n,support:40}],features:{rms:1+n,mav:2},normalizedVector:[0.1*n,-0.2]});
+ const predictWindow=points=>{call++;received.push(points);const unknown=call===3;return {predictedGestureId:unknown?'unknown':'wrist-up',predictedGestureName:unknown?'Unknown':'Wrist up',confidence:60+call,debug:debugFor(call)};};
+ const f=await fixture(t,{predictWindow});const original=f.options;
+ for(let i=1;i<=6;i++){const encounterId='trial'+i,expectedAction=original.trialSequence[i-1]==='wrist-up'?'jump':'switch-lane';await f.tick(encounterId);await f.settle(()=>original.onQteUpdate({status:'processing',progress:1,encounterId,trialIndex:i,expectedAction,switchDirection:1}));await f.settle(()=>original.onObstacleResult({correct:false,encounterId,expectedAction,trialIndex:i}));}
+ await f.settle(()=>original.onRunComplete());
+ const run=f.runs[0];assert.equal(run.outcomes.length,6);assert.equal(received.length,6);
+ for(const [i,o] of run.outcomes.entries()){
+  const w=o.evaluationWindow;assert.ok(w,'trial '+(i+1)+' has its window');
+  assert.deepEqual(w.points,received[i],'archived points are exactly the series passed to predictWindow');
+  assert.notEqual(w.points,received[i],'archive is a copy, not the live buffer');
+  assert.equal(w.sampleCount,40);assert.equal(w.sampleCount,o.sampleCount);assert.equal(w.durationMs,2000);assert.equal(w.endedAt-w.startedAt,2000);
+  assert.equal(w.startedAt,o.recordingStartedAt);assert.equal(w.endedAt,o.recordingEndedAt);assert.equal(w.cueAt,o.cueAt);
+  const d=o.diagnostics;assert.equal(d.confidence,61+i);assert.equal(d.supportMargin,41+i);assert.equal(d.nearestDistance,2.5+i);
+  assert.deepEqual(d.nearestNeighbors.map(n=>n.sampleId),['s1','s2']);assert.equal(d.predictedGestureId,o.predictedGestureId);
+  assert.equal(d.abstained,i===2);assert.equal(d.status,i===2?'unknown':'accepted');
+  assert.ok(o.inferenceStartedAt<=o.inferenceEndedAt,'inference stamps still bracket only the prediction call');
+ }
+ // Timing contract is unchanged: same exact 2000 ms recording window per trial.
+ for(const o of run.outcomes)assert.equal(o.recordingEndedAt-o.recordingStartedAt,2000);
+});
+
+test('a trial with no prediction archives no fabricated diagnostics',async t=>{
+ const f=await fixture(t,{predictWindow:()=>{throw new Error('model error');}});const original=f.options;
+ for(let i=1;i<=6;i++){const encounterId='trial'+i,expectedAction=original.trialSequence[i-1]==='wrist-up'?'jump':'switch-lane';await f.tick(encounterId);await f.settle(()=>original.onQteUpdate({status:'processing',progress:1,encounterId,trialIndex:i,expectedAction,switchDirection:1}));await f.settle(()=>original.onObstacleResult({correct:false,encounterId,expectedAction,trialIndex:i}));}
+ await f.settle(()=>original.onRunComplete());
+ for(const o of f.runs[0].outcomes){assert.equal(o.result,'recording_failure');assert.equal(o.diagnostics,null);assert.ok(o.evaluationWindow,'the window the failed prediction saw is still archived');}
+});
