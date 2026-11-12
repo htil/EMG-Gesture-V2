@@ -71,5 +71,5 @@ Electrode placement and site remain **provisional** until validated on hardware 
 2. Build once: `npm run build`.
 3. Start: `npm run pilot -- --data-dir C:\EMGData\surface-01 --production --host 127.0.0.1 --port 5215` and open `http://127.0.0.1:5215` in Chrome/Edge (Web Bluetooth for the Ganglion). Set `EMG_ADMIN_PIN` in the environment first.
 4. Admin → set a human-readable device label, create the classroom experiment, confirm the fingerprint, then issue IDs.
-5. Reload the page between participants (module state is not reset on in-app navigation).
+5. No page reload is needed between participants: use **Leave**, then enter the next ID in the same app. (Verified by an automated two-participant isolation test; not yet by hardware rehearsal.) Never clear browser data. If a save-failure banner appears, follow the rejected-save procedure in `docs/SURFACE-REHEARSAL-RUNBOOK.md`: stop collection on that Surface, preserve pending records, investigate, never clear or bypass the queue.
 6. After the session, export each Surface's collection ZIP and combine offline: `node scripts\combine-classroom-exports.mjs --out C:\EMGData\combined surface-01.zip surface-02.zip` (read-only on inputs; conflicting condition/fingerprint for the same class/meeting is rejected).
