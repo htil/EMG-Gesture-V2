@@ -38,9 +38,11 @@ Never reuse or copy a data folder between Surfaces: the folder holds that Surfac
 
 ```powershell
 cd C:\EMG\app
-$env:EMG_ADMIN_PIN = Read-Host "Admin PIN"      # typed at the prompt; never saved in a file or this document
+$env:EMG_ADMIN_PIN = [System.Net.NetworkCredential]::new('', (Read-Host 'Admin PIN' -AsSecureString)).Password   # hidden prompt; never typed into a file or this document
 npm.cmd run pilot -- --production --data-dir C:\EMGData\surface-01 --host 127.0.0.1 --port 5215
 ```
+
+**About the PIN:** it is read only the *first* time a fresh data folder is started, and is then stored **in plaintext** in that folder's `settings.json`. Later launches ignore the environment variable. Treat every data folder as sensitive: never copy it to another Surface, share it, or attach it to a message. (If a launch fails with a PIN error on a *fresh* folder, set the variable and retry.)
 
 Keep this terminal open (closing it stops the app). Open `http://127.0.0.1:5215/admin` in **Chrome or Edge** (Web Bluetooth). Participants use `http://127.0.0.1:5215/`.
 
@@ -50,7 +52,7 @@ Production preview was loaded in real Chromium on Linux with no runtime errors. 
 
 ## 4. Researcher setup (before any participant ID is issued)
 
-1. Admin: sign in, set the **device label** (e.g. `Surface 01`). Write down the **device ID** shown.
+1. Admin: sign in, press **Initialize / inspect this Surface** (this creates the device identity and shows the **device ID**; write it down), then type a label (e.g. `Surface 01`) and press **Save device label**.
 2. Create the classroom experiment: classroom ID, meeting/session ID, assigned condition (Button Start or Threshold Start), measured examples per gesture (default 6), measured game trials (default 10, even).
 3. Read the **setup fingerprint**. All Surfaces in one classroom must show the **identical fingerprint**. If not, stop and fix that Surface's entries before issuing IDs.
 4. Record on the setup sheet: Surface label + device ID, **Ganglion board ID/label paired to this Surface**, classroom/meeting IDs, condition, counts, fingerprint, who checked it.
@@ -59,17 +61,20 @@ Production preview was loaded in real Chromium on Linux with no runtime errors. 
 
 ## 5. Consecutive participants
 
-You do **not** need to reload the page between participants on the same Surface. An automated test runs two participants of different classes/conditions through one app instance and checks recordings, practice model, pending saves, attempt/session scope and assignments stay separate. Leave the app open, use **Leave**, then enter the next ID.
+You do **not** need to reload the page between participants on the same Surface. An automated test (a mounted-component fixture with a real server, **not** a real browser) runs two participants of different classes/conditions through one app instance and checks recordings, practice model, pending saves, attempt/session scope and assignments stay separate. Leave the app open, use **Leave**, then enter the next ID.
 
 ## 6. REJECTED-SAVE PROCEDURE (real collection)
 
-A red/amber banner such as **"Practice save issue — unresolved … Retry saving practice"** or **"Study data is still not saving."** means the server refused or could not store a record. The app keeps the record and refuses to skip it. Protect that.
+A save problem appears as **"Practice save issue — unresolved"** (with a **Retry saving practice** button), **"Round not saved"**, **"Checkpoint not saved"**, **"Practice skip not saved"**, **"Round transition not confirmed"**, or, on the ID-entry screen, **"Earlier recordings are waiting to save."** After three failed attempts the Admin screen may also show **"Study data for <ID> is still not saving."** (that alert is itself sent to the server, so it may not appear when the server is rejecting everything). Any of these means the server refused or could not store a record. The app keeps the record and refuses to skip it. Protect that.
 
 **Do now**
 1. **STOP collection on that Surface.** Tell the participant to pause. (The app queues further practice captures behind the unsaved one rather than blocking them, so stopping is a manual step. Do not let the participant continue.)
 2. **Do not** start another participant on that Surface.
 3. Write down: time, Surface label, participant ID, the exact banner text (photograph the screen).
-4. Leave the browser tab and the server terminal open.
+4. Leave the browser tab and the server terminal open. Photograph the banner **before** pressing "Hide details" (hiding it removes the message but not the problem).
+5. Do not close or kill the server mid-save without noting it; records stay safe in browser storage, but you must relaunch on the same address and port.
+
+**What the app does and does not block** (read from the code): practice capture is *not* blocked after a failed save; later captures queue behind the unsaved one. Advancing *is* blocked: the practice must finish saving before the session moves to measured work, measured saves must finish before training, the next round and submit, and entering a new participant ID on that Surface is refused ("Earlier recordings are still waiting…") until earlier recordings are saved. **Leave** and **Next participant** do not wait for saves, so the block shows up at the next ID entry. The measured-data queue is **one shared outbox per browser**: one stuck record for participant A stops participant B from starting on that Surface, which is the intended protection and why the rule is *stop the Surface*.
 
 **Never**
 - clear browser/site data, history, cookies or storage; use a private window; or switch browser/profile/port
@@ -83,7 +88,7 @@ A red/amber banner such as **"Practice save issue — unresolved … Retry savin
 
 **Resolve**
 1. Fix the **cause** (e.g. relaunch with the original `--data-dir` and the same address/port).
-2. Press **Retry saving practice** (or wait for automatic retry). The banner should clear and the held records are delivered once, in order.
+2. Press **Retry saving practice**. There is **no automatic retry for practice records**; they are retried only by that button, by the next save, or when the next participant ID is submitted. (Measured-data saves do retry automatically on a timer, at most every 15 seconds.) When fixed, the banner clears and held records are delivered once, in order.
 3. If the banner persists, or you are unsure: **leave the Surface out of collection**, keep everything as is, and contact Vincent. Do not attempt a workaround.
 
 ## 7. Test the banner safely (DISPOSABLE test data only)
@@ -92,7 +97,7 @@ Use a throwaway folder and a different port, and a TEST ID. **Never do this on a
 
 ```powershell
 New-Item -ItemType Directory C:\EMGData\TEST-banner
-$env:EMG_ADMIN_PIN = Read-Host "Admin PIN"
+$env:EMG_ADMIN_PIN = [System.Net.NetworkCredential]::new('', (Read-Host 'Admin PIN' -AsSecureString)).Password
 npm.cmd run pilot -- --production --data-dir C:\EMGData\TEST-banner --host 127.0.0.1 --port 5216
 ```
 
@@ -120,7 +125,7 @@ Mark each with date/initials; record failures verbatim.
 - [ ] **Ganglion reconnect**: unplug/disconnect mid-session; app asks to reconnect and redo resting setup; pending saves preserved; session continues without a full restart
 - [ ] Submit completes and shows saved
 - [ ] **Restart recovery**: stop the server terminal, relaunch with the same `--data-dir` and port; participant re-enters ID and resumes; device ID and fingerprint unchanged
-- [ ] **Exports**: Admin → **Export study data** on each Surface; then `node scripts\combine-classroom-exports.mjs --out C:\EMGData\combined-rehearsal <surface-01.zip> <surface-02.zip>`; combined output lists both devices, no ID collisions; originals untouched
+- [ ] **Exports**: Admin → select the classroom experiment → **Export study data** on each Surface (the download is named `<experimentId>-study-data.zip`; rename it to include the Surface label, e.g. `surface-01.zip`); then `node scripts\combine-classroom-exports.mjs --out C:\EMGData\combined-rehearsal <surface-01.zip> <surface-02.zip>`; combined output lists both devices, no ID collisions; originals untouched. The combiner **refuses** (writes nothing) if two exports for the same classroom+meeting disagree on assigned condition or setup fingerprint, or if the same export is supplied twice. Note: the combined `trials.csv/json` are currently **empty**; trial-level data is preserved in the original ZIPs (including `classroom-lineage.json`) copied under `originals\`, and analysis must read those.
 - [ ] **Rejected-save drill** (section 7) on the disposable folder, and the section 6 steps read aloud by the researcher
 - [ ] Confirm rehearsal data is marked test and kept separate from any real data
 
@@ -128,5 +133,7 @@ Mark each with date/initials; record failures verbatim.
 
 - Native Windows, real Ganglion/Bluetooth and the hardware timing of the 2-second capture and red zone are **unobserved**.
 - The practice-capture screen does not hard-stop capture after a failed save (see section 6).
+- The combiner does not yet flatten trial-level rows into its combined tables (see section 8).
+- The measured-data save-failure path was not exercised in a browser; only the practice path was.
 - Electrode site/instructions provisional; IRB coverage; introduction video not delivered.
 - 33 inherited tests fail identically on the validated baseline `4976075` (Linux mirror); their cause was not investigated.
