@@ -8,6 +8,31 @@ export function validateOfficialSequence(sequence) {
   && !sequence.some((value,index) => index >= 3 && sequence.slice(index-3,index+1).every(item => item === value))
   && sequence.some((value,index) => index > 0 && value === sequence[index-1]);
 }
+// The two-trial case necessarily alternates; larger balanced runs must not.
+export function validateBalancedSequence(sequence, count) {
+ return Number.isInteger(count) && count >= 2 && count <= 200 && count % 2 === 0
+  && Array.isArray(sequence) && sequence.length === count
+  && OFFICIAL_GESTURE_IDS.every(id => sequence.filter(value => value === id).length === count / 2)
+  && !sequence.some((value,index) => index >= 3 && sequence.slice(index-3,index+1).every(item => item === value))
+  && (count === 2 || sequence.some((value,index) => index > 0 && value === sequence[index-1]));
+}
+export function createBalancedSequence(seed, count) {
+ if (!Number.isInteger(count) || count < 2 || count > 200 || count % 2) throw new Error('Balanced trial count must be an even integer 2..200');
+ let state=2166136261;
+ for (const char of String(seed)) state=Math.imul(state ^ char.charCodeAt(0),16777619) >>> 0;
+ const random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
+ // Randomized feasible candidates, with a bounded constructive fallback even at200.
+ for (let attempt=0; attempt<128; attempt++) {
+  const sequence=Array.from({length:count},(_,i)=>OFFICIAL_GESTURE_IDS[i<count/2?0:1]);
+  for(let i=count-1;i>0;i--){const j=Math.floor(random()*(i+1));[sequence[i],sequence[j]]=[sequence[j],sequence[i]];}
+  if(validateBalancedSequence(sequence,count)) return sequence;
+ }
+ const first=random()<0.5?0:1;
+ const sequence=[];
+ for(let i=0;i<Math.floor(count/4);i++) sequence.push(OFFICIAL_GESTURE_IDS[first],OFFICIAL_GESTURE_IDS[first],OFFICIAL_GESTURE_IDS[1-first],OFFICIAL_GESTURE_IDS[1-first]);
+ if(count%4) sequence.push(...OFFICIAL_GESTURE_IDS);
+ return sequence;
+}
 export function assertOfficialSequence(sequence) {
  if (!validateOfficialSequence(sequence)) throw new Error('Official sequence requires 20 balanced wrist trials, maximum streak 3, and non-alternating order');
  return [...sequence];

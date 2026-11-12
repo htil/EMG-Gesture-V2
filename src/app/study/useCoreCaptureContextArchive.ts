@@ -32,7 +32,7 @@ class ScopedArchiveRecorder extends CaptureContextRecorder {
 
 /** Owns recorder, checkpoint and immutable destination together. Single active study tab. */
 export function useCoreCaptureContextArchive(
-  session: Pick<ClientSession, 'participantId' | 'sessionId' | 'condition' | 'generation' | 'round'> | null,
+  session: Pick<ClientSession, 'participantId' | 'sessionId' | 'condition' | 'generation' | 'round'> & Partial<Pick<ClientSession, 'protocolVersion' | 'classroom'>> | null,
   enabled: boolean,
   source: 'mock' | 'live',
   sourceEpoch: number,
@@ -67,7 +67,7 @@ export function useCoreCaptureContextArchive(
         storage: localStorage,
         key: `emg-context-recovery:${owner}:${recoveryDestinationKey(destination)}`,
         destination, recorder,
-        send: records => recordCollection(destination.participantId, records.map(context => ({ kind: 'context' as const, record: { sessionId: destination.sessionId, generation: destination.generation, round: destination.round, condition: destination.condition, context } }))),
+        send: records => recordCollection(destination.participantId, records.map(context => ({ kind: 'context' as const, record: { sessionId: destination.sessionId, generation: destination.generation, round: destination.round, condition: destination.condition, context, ...(session?.protocolVersion === 'classroom-between-subject-v1' && session.classroom ? { classroom: session.classroom, purpose: 'measured' as const } : {}) } }))),
         saved: whenCollectionSaved,
         queued: () => {
           // Read the existing durable queue, not its resolved (non-ACK) enqueue promise.

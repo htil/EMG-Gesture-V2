@@ -1,0 +1,3 @@
+@import '../../src/styles/index.css';
+/* Production's source scan covers src, not this synthetic fixture. */
+@source './practice-guide-dock.tsx';

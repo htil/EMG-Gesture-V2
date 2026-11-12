@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinnedModel } from 'three/addons/utils/SkeletonUtils.js';
 import { createStadium, STADIUM_CONFIG } from './stadium/index.js';
-import { assertOfficialSequence } from '../src/app/study/evaluationProtocol.mjs';
+import { assertOfficialSequence, validateBalancedSequence } from '../src/app/study/evaluationProtocol.mjs';
 
 const TRACK_WIDTH = 10;
 const LANE_WIDTH = 2.2;
@@ -246,6 +246,10 @@ export function resumeAfterSourceRecovery() {
 }
 
 export function mountGame(container, options = {}) {
+  if (activeRenderer) throw new Error('A game is already mounted');
+  const classroom = options.protocolVersion === 'classroom-between-subject-v1';
+  const sequence = options.runKind === 'practice' ? options.trialSequence : options.officialSequence;
+  if (classroom && (!validateBalancedSequence(sequence, options.expectedTrialCount) || (options.runKind === 'practice' && options.expectedTrialCount !== 6))) throw new Error('Invalid classroom balanced trial count or sequence');
   sourceRecoveryHeld = false;
   const resizeRenderer = () => {
     const width = container.clientWidth || window.innerWidth;
@@ -255,10 +259,11 @@ export function mountGame(container, options = {}) {
     activeRenderer?.setSize(width, height);
   };
 
-  activeGameOptions = options;
-  const fixed = options.runKind === 'official' || options.runKind === 'replay';
-  if (fixed) assertOfficialSequence(options.officialSequence);
-  obstacleLimit = fixed ? 20 : wholeNumber(options.obstacleCount, DEFAULT_OBSTACLE_COUNT, 1, 200);
+  activeGameOptions = classroom ? { ...options, officialSequence: [...sequence] } : options;
+  const mountedOptions = activeGameOptions;
+  const fixed = classroom || options.runKind === 'official' || options.runKind === 'replay';
+  if (fixed && !classroom) assertOfficialSequence(options.officialSequence);
+  obstacleLimit = classroom ? options.expectedTrialCount : fixed ? 20 : wholeNumber(options.obstacleCount, DEFAULT_OBSTACLE_COUNT, 1, 200);
   startingLives = wholeNumber(options.startingLives, DEFAULT_STARTING_LIVES, 1, 10);
   if (isTutorialRun()) obstacleLimit = wholeNumber(options.obstacleCount, 8, 1, 8);
   resetGame();
@@ -299,7 +304,7 @@ export function mountGame(container, options = {}) {
     renderer.domElement.remove();
     renderer.dispose();
     if (activeRenderer === renderer) activeRenderer = null;
-    if (activeGameOptions === options) {
+    if (activeGameOptions === mountedOptions) {
       activeGameOptions = {};
       runPaused = false;
       tutorialBeat = 'free';
@@ -646,7 +651,7 @@ function resolveObstacle(hurdle, correct) {
     expectedAction: lastExpectedAction,
     trialIndex: lastObstacleIndex,
   });
-  if (!(isTutorialRun() && activeGameOptions.preserveLives) && lives === 0 && activeGameOptions.runKind !== 'official' && activeGameOptions.runKind !== 'replay') {
+  if (!(isTutorialRun() && activeGameOptions.preserveLives) && lives === 0 && activeGameOptions.protocolVersion !== 'classroom-between-subject-v1' && activeGameOptions.runKind !== 'official' && activeGameOptions.runKind !== 'replay') {
     runOver = true;
     activeGameOptions.onGameOver?.();
     return true;

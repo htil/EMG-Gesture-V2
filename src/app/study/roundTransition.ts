@@ -1,5 +1,7 @@
 import { joinStudy, startNextRound, type ClientSession, type NextRoundSource } from './api';
 import { pickSession } from './ParticipantGate';
+import { whenPracticeSaved } from './practiceArchive';
+import { CLASSROOM_PROTOCOL, practiceDisposition } from './api';
 import { collectionId, whenCollectionSaved } from './collection';
 
 export const ROUND_INTENT_KEY = 'emg-next-round-intent-v1';
@@ -26,7 +28,7 @@ export function persistRoundSession(session: ClientSession) {
   durableWrite('emg-study-session', session);
 }
 export function repeatRoundAvailable(s: ClientSession) {
-  return s.protocolVersion === 'between-subject-v2' && s.repeatRoundsVersion === 1
+  return (s.protocolVersion === 'between-subject-v2'||s.protocolVersion===CLASSROOM_PROTOCOL) && s.repeatRoundsVersion === 1
     && s.status === 'completed' && s.stage === 'done' && s.canStartNextRound === true
     && !!s.finalizationReceiptDigest && !!s.sessionId;
 }
@@ -48,6 +50,7 @@ export async function advanceCompletedRound(snapshot: ClientSession): Promise<Cl
     durableWrite(`emg-completed-round:${snapshot.participantId}:${snapshot.generation}:${snapshot.round}:${snapshot.sessionId}`, snapshot);
     durableWrite(ROUND_INTENT_KEY, intent);
   }
+  await whenPracticeSaved();
   await whenCollectionSaved(); // Enqueue resolution is NOT a durable ACK.
   // Queue initialization supports old browsers by tolerating read failures.
   // A visit transition cannot: inspect the durable backup without changing it.
@@ -64,7 +67,7 @@ export async function advanceCompletedRound(snapshot: ClientSession): Promise<Cl
     || receipt.round !== s.fromRound + 1 || !receipt.sessionId || receipt.sessionId === s.fromSessionId
     || receipt.status !== 'in_progress') throw new Error('Next-round receipt scope mismatch. Preserve the pending retry.');
   const joined = await joinStudy(s.id);
-  if (joined.repeatRoundsVersion !== 1 || joined.protocolVersion !== 'between-subject-v2'
+  if (joined.repeatRoundsVersion !== 1 || joined.protocolVersion !== snapshot.protocolVersion
     || joined.participantId !== s.id || joined.experimentId !== s.experimentId || joined.generation !== s.generation
     || joined.condition !== s.condition || joined.round !== receipt.round || joined.sessionId !== receipt.sessionId
     || joined.status !== 'in_progress' || !joined.restored || joined.restored.sessionId !== receipt.sessionId
@@ -76,7 +79,7 @@ export async function advanceCompletedRound(snapshot: ClientSession): Promise<Cl
   const next = pickSession(joined, null); // Never merge the old local scope.
   if (next.stage !== 'capture' || next.unlockedThrough !== 'capture' || next.modelRevisionId !== null
     || next.trials.length || next.runs.length || next.pendingReplacements.length || next.openCapture || next.trainingRun
-    || next.protocolState?.practice || next.protocolState?.survey || next.protocolState?.lock
+    || (next.protocolVersion===CLASSROOM_PROTOCOL ? practiceDisposition(next)?.status!=='not_required' : next.protocolState?.practice) || next.protocolState?.survey || next.protocolState?.lock
     || next.protocolState?.trainingStatus) {
     throw new Error('The next round is not a clean new scope. Preserve the pending source and ask the researcher to rejoin.');
   }

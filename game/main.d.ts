@@ -22,6 +22,9 @@ export interface GameObstacleResult {
 }
 
 export interface GameMountOptions {
+  protocolVersion?: string;
+  expectedTrialCount?: number;
+  trialSequence?: string[];
   /** Effective only with runKind practice and no officialSequence; capped at eight obstacles. */
   tutorial?: boolean;
   /** Effective only for that isolated tutorial, never official/replay. */

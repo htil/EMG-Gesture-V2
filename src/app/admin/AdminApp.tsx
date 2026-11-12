@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import DarkSelect from '../study/DarkSelect';
+import { ClassroomConfiguration, ClassroomSessionForm, OfflineSurfaceSetup, CLASSROOM_PROTOCOL, type SurfaceIdentity } from './ClassroomSetup';
 import {
   clearAdminPin,
   createExperiment,
@@ -119,8 +120,15 @@ export default function AdminApp() {
   const [isTestParticipant, setIsTestParticipant] = useState(false);
   const [assignment, setAssignment] = useState<'balanced' | Assignment>('balanced');
   const [busy, setBusy] = useState(false);
+  const [deviceIdentity, setDeviceIdentity] = useState<SurfaceIdentity | null>(null);
+  const [draftClassroomId, setDraftClassroomId] = useState('');
+  const [draftClassroomSessionId, setDraftClassroomSessionId] = useState('');
+  const [draftClassroomCondition, setDraftClassroomCondition] = useState<Assignment>('button');
+  const [draftIntroductionUrl, setDraftIntroductionUrl] = useState('');
 
   const selected = experiments.find((experiment) => experiment.id === selectedId) ?? null;
+  const classroomProtocol = selected?.protocolVersion === CLASSROOM_PROTOCOL;
+  const classroomLocked = classroomProtocol && selected?.configurationLocked !== false;
 
   const refreshExperiments = async (activePin: string, preferId?: string) => {
     const payload = await listExperiments(activePin);
@@ -159,6 +167,10 @@ export default function AdminApp() {
     setDraftMax(selected.capturesMax);
     setDraftObstacleCount(selected.obstacleCount ?? DEFAULT_OBSTACLE_COUNT);
     setDraftLives(selected.startingLives ?? DEFAULT_STARTING_LIVES);
+    setDraftClassroomId(selected.classroom?.classroomId ?? '');
+    setDraftClassroomSessionId(selected.classroom?.classroomSessionId ?? '');
+    setDraftClassroomCondition(selected.classroom?.assignedCondition ?? 'button');
+    setDraftIntroductionUrl(selected.classroom?.introductionUrl ?? '');
   }, [selected]);
 
   useEffect(() => {
@@ -268,6 +280,15 @@ export default function AdminApp() {
 
       <main className="mx-auto grid max-w-7xl gap-5 px-4 py-6 lg:grid-cols-[280px_minmax(0,1fr)] md:px-6">
         <aside className="space-y-4">
+          <OfflineSurfaceSetup pin={pin} onDevice={setDeviceIdentity} />
+          <ClassroomSessionForm deviceReady={!!deviceIdentity} busy={busy} onCreate={async input => {
+            setBusy(true); setError(''); setNotice('');
+            try {
+              const created = await createExperiment(pin, input);
+              await refreshExperiments(pin, created.id);
+              setNotice('Offline classroom session created. Verify settings on every Surface before generating IDs.');
+            } finally { setBusy(false); }
+          }} />
           <section className="rounded-3xl border border-white/10 bg-white/[0.03] p-4">
             <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Experiments</p>
             <div className="mt-3 space-y-2">
@@ -309,7 +330,8 @@ export default function AdminApp() {
               });
             }}
           >
-            <Field label="New experiment">
+            <p className="mb-3 text-xs leading-5 text-slate-400">Legacy experiment tools. Use Create classroom session above for the new classroom study.</p>
+            <Field label="New legacy experiment">
               <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Neutral session name" className={inputClass} />
             </Field>
             <button type="submit" disabled={busy || !newName.trim()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2.5 text-xs font-medium text-slate-950 disabled:opacity-40">
@@ -351,24 +373,33 @@ export default function AdminApp() {
                 </div>
               </div>
 
+              {selected.protocolVersion === CLASSROOM_PROTOCOL && (selected.classroom
+                ? <ClassroomConfiguration classroom={selected.classroom} locked={selected.configurationLocked !== false} />
+                : <p role="alert" className="my-4 text-rose-200">Classroom configuration is unavailable. Do not generate IDs or begin collection.</p>)}
+              {classroomProtocol && <div className="my-4 grid gap-3 md:grid-cols-2">
+                <Field label="Classroom / cohort ID"><input aria-label="Classroom ID" disabled={classroomLocked} value={draftClassroomId} maxLength={120} onChange={event => setDraftClassroomId(event.target.value)} className={inputClass} /></Field>
+                <Field label="Classroom meeting / session ID"><input aria-label="Classroom session ID" disabled={classroomLocked} value={draftClassroomSessionId} maxLength={120} onChange={event => setDraftClassroomSessionId(event.target.value)} className={inputClass} /></Field>
+                <Field label="Assigned method for entire classroom"><select aria-label="Classroom assigned condition" disabled={classroomLocked} value={draftClassroomCondition} onChange={event => setDraftClassroomCondition(event.target.value as Assignment)} className={inputClass}><option value="button">Button Start</option><option value="threshold">Threshold Start</option></select></Field>
+                <Field label="Optional public introduction link"><input aria-label="Introduction link" type="url" disabled={classroomLocked} value={draftIntroductionUrl} onChange={event => setDraftIntroductionUrl(event.target.value)} className={inputClass} placeholder="HTTPS, or offline text fallback" /></Field>
+              </div>}
               <div className="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <Field label="Name">
                   <input value={draftName} onChange={(event) => setDraftName(event.target.value)} className={inputClass} />
                 </Field>
-                <Field label={(selected.protocolVersion === 'between-subject-v2' || selected.protocolVersion === 'between-subject-v1') ? 'Conditions per participant' : selected.protocolVersion === 'within-subject-v1' ? 'Historical visits' : 'Legacy loop count (n)'}>
-                  <input disabled={isPilotProtocol(selected.protocolVersion)} type="number" min={1} max={30} value={draftRepetitions} onChange={(event) => setDraftRepetitions(Number(event.target.value))} className={inputClass} />
+                <Field label={(classroomProtocol || selected.protocolVersion === 'between-subject-v2' || selected.protocolVersion === 'between-subject-v1') ? 'Conditions per participant' : selected.protocolVersion === 'within-subject-v1' ? 'Historical visits' : 'Legacy loop count (n)'}>
+                  <input disabled={classroomProtocol || isPilotProtocol(selected.protocolVersion)} type="number" min={1} max={30} value={draftRepetitions} onChange={(event) => setDraftRepetitions(Number(event.target.value))} className={inputClass} />
                 </Field>
-                <Field label={isPilotProtocol(selected.protocolVersion) ? 'Exact retained samples per gesture' : 'Minimum samples per gesture'}>
-                  <input type="number" min={1} max={20} value={draftMin} onChange={(event) => { setDraftMin(Number(event.target.value)); if (isPilotProtocol(selected.protocolVersion)) setDraftMax(Number(event.target.value)); }} className={inputClass} />
+                <Field label={classroomProtocol ? 'Measured examples per gesture' : isPilotProtocol(selected.protocolVersion) ? 'Exact retained samples per gesture' : 'Minimum samples per gesture'}>
+                  <input aria-label={classroomProtocol ? 'Measured examples per gesture' : undefined} disabled={classroomLocked} type="number" min={1} max={20} value={draftMin} onChange={(event) => { setDraftMin(Number(event.target.value)); if (classroomProtocol || isPilotProtocol(selected.protocolVersion)) setDraftMax(Number(event.target.value)); }} className={inputClass} />
                 </Field>
                 <Field label="Maximum samples per gesture">
-                  <input disabled={isPilotProtocol(selected.protocolVersion)} type="number" min={1} max={20} value={draftMax} onChange={(event) => setDraftMax(Number(event.target.value))} className={inputClass} />
+                  <input disabled={classroomProtocol || isPilotProtocol(selected.protocolVersion)} type="number" min={1} max={20} value={draftMax} onChange={(event) => setDraftMax(Number(event.target.value))} className={inputClass} />
                 </Field>
-                <Field label="Obstacles per run">
-                  <input disabled={isPilotProtocol(selected.protocolVersion)} type="number" min={1} max={MAX_OBSTACLE_COUNT} value={draftObstacleCount} onChange={(event) => setDraftObstacleCount(Number(event.target.value))} className={inputClass} />
+                <Field label={classroomProtocol ? 'Measured game trials (balanced total)' : 'Obstacles per run'}>
+                  <input aria-label={classroomProtocol ? 'Measured game trials' : undefined} disabled={classroomLocked || (!classroomProtocol && isPilotProtocol(selected.protocolVersion))} type="number" min={classroomProtocol ? 2 : 1} step={classroomProtocol ? 2 : 1} max={MAX_OBSTACLE_COUNT} value={draftObstacleCount} onChange={(event) => setDraftObstacleCount(Number(event.target.value))} className={inputClass} />
                 </Field>
                 <Field label="Lives">
-                  <input type="number" min={1} max={MAX_STARTING_LIVES} value={draftLives} onChange={(event) => setDraftLives(Number(event.target.value))} className={inputClass} />
+                  <input disabled={classroomLocked} type="number" min={1} max={MAX_STARTING_LIVES} value={draftLives} onChange={(event) => setDraftLives(Number(event.target.value))} className={inputClass} />
                 </Field>
                 <Field label="Session access">
                   <DarkSelect
@@ -395,7 +426,7 @@ export default function AdminApp() {
               </Field>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || classroomLocked}
                 onClick={() => void run(async () => {
                   await updateExperiment(pin, selected.id, {
                     name: draftName,
@@ -404,6 +435,12 @@ export default function AdminApp() {
                     ...(draftMin !== selected.capturesMin || draftMax !== selected.capturesMax ? { capturesMin: draftMin, capturesMax: draftMax } : {}),
                     ...(draftObstacleCount !== selected.obstacleCount ? { obstacleCount: draftObstacleCount } : {}),
                     ...(draftLives !== selected.startingLives ? { startingLives: draftLives } : {}),
+                    ...(classroomProtocol ? {
+                      ...(draftClassroomId !== selected.classroom?.classroomId ? { classroomId: draftClassroomId } : {}),
+                      ...(draftClassroomSessionId !== selected.classroom?.classroomSessionId ? { classroomSessionId: draftClassroomSessionId } : {}),
+                      ...(draftClassroomCondition !== selected.classroom?.assignedCondition ? { assignedCondition: draftClassroomCondition } : {}),
+                      ...((draftIntroductionUrl || null) !== selected.classroom?.introductionUrl ? { introductionUrl: draftIntroductionUrl || null } : {}),
+                    } : {}),
                   });
                   await refreshExperiments(pin, selected.id);
                   setNotice('Experiment saved.');
@@ -449,7 +486,7 @@ export default function AdminApp() {
                 <Field label="How many">
                   <input type="number" min={1} max={200} value={generateCount} onChange={(event) => setGenerateCount(Number(event.target.value))} className={`${inputClass} w-28`} />
                 </Field>
-                <Field label="Assignment">
+                {!classroomProtocol && <Field label="Assignment">
                   <div className="w-44">
                     <DarkSelect
                       label="Assignment"
@@ -463,12 +500,14 @@ export default function AdminApp() {
                       triggerClassName="rounded-xl py-2.5 text-sm"
                     />
                   </div>
-                </Field>
+                </Field>}
+                {classroomProtocol && <p className="pb-3 text-xs text-cyan-100">Inherited method: {selected.classroom?.assignedCondition === 'button' ? 'Button Start' : 'Threshold Start'}</p>}
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void run(async () => {
-                    const created = await generateParticipants(pin, { experimentId: selected.id, count: generateCount, assignment, isTestParticipant, groupCode });
+                    if (classroomProtocol && !selected.classroom) throw new Error('Classroom configuration is unavailable.');
+                    const created = await generateParticipants(pin, { experimentId: selected.id, count: generateCount, assignment: classroomProtocol ? selected.classroom!.assignedCondition : assignment, isTestParticipant, ...(!classroomProtocol ? { groupCode } : {}) });
                     await refreshExperiments(pin, selected.id);
                     await refreshParticipants(pin, selected.id);
                     setNotice(`Created ${created.participants.length} ${isTestParticipant ? 'test/demo' : 'study'} IDs.`);
@@ -514,7 +553,7 @@ export default function AdminApp() {
                         <td className="py-3 font-mono tracking-wider text-white">{participant.id}{participant.groupCode && <span className="block text-xs text-slate-400">{participant.groupCode} / {participant.memberCode}</span>}</td>
                         <td className="py-3"><span className={`inline-block rounded-lg border px-2 py-1 text-xs ${participant.isTestParticipant === true ? 'border-amber-200/30 bg-amber-200/10 text-amber-100' : 'border-cyan-200/20 bg-cyan-200/5 text-cyan-100'}`}>{participant.isTestParticipant === true ? 'Test / demo' : 'Study / Ganglion'}</span></td>
                         <td className="py-3">
-                          <div className={`w-36 ${participant.status !== 'assigned' || busy ? 'pointer-events-none opacity-60' : ''}`}>
+                          {participant.protocolVersion === CLASSROOM_PROTOCOL ? <p aria-label={`Inherited assignment for ${participant.id}`} className="w-36 text-xs text-cyan-100">{participant.condition === 'button' ? 'Button Start' : 'Threshold Start'}<span className="mt-1 block text-slate-400">Classroom inherited · no switching</span></p> : <div className={`w-36 ${participant.status !== 'assigned' || busy ? 'pointer-events-none opacity-60' : ''}`}>
                             <DarkSelect
                               label={`Assignment for ${participant.id}`}
                               value={participant.conditionOrder?.[0] ?? participant.condition}
@@ -529,7 +568,7 @@ export default function AdminApp() {
                               })}
                               triggerClassName="rounded-lg px-2 py-1.5 text-xs"
                             />
-                          </div>
+                          </div>}
                         </td>
                         <td className="py-3 text-slate-300">{STATUS_LABEL[participant.status]}</td>
                         <td aria-label={`Round progress for ${participant.id}`} className="py-3 tabular-nums text-slate-300">

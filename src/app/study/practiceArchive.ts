@@ -1,10 +1,11 @@
+import { persistPracticeRecord, acknowledgePracticeRecord, durablePracticePending, durablePracticeRecords, loadPracticeCheckpoint, existingPracticeCompletion } from './durablePractice';
 import type { CollectionItem } from './collection';
 import { collectionId } from './collection';
 import type { ClientSession } from './api';
 
 export interface PracticeSettings { segmentDurationMs: number; preTriggerWindowMs: number; countdownMs: number; activityThreshold: number }
 export interface PracticeRecord {
-  id: string; attemptId: string; flowVersion: 3 | 4; kind: string; participantId: string; experimentId: string;
+  id: string; attemptId: string; flowVersion: 3 | 4 | 5; kind: string; participantId: string; experimentId: string;
   sessionId: string; generation: number; condition: 'button' | 'threshold'; round: number;
   signalSource: 'mock' | 'live'; channelIndex: number; createdAt: number; settings: PracticeSettings;
   points: Array<{ time: number; value: number; activityEnvelope?: number }>;
@@ -21,7 +22,7 @@ async function request(path: string, body?: unknown) {
   if (!response.ok) throw new Error(payload.error || 'Practice could not be saved.');
   return payload;
 }
-export async function savePracticeRecord(record: PracticeRecord) {
+async function sendPracticeRecord(record: PracticeRecord) {
   const ack = await request('', { id: record.participantId, record });
   if (ack.id !== record.id) throw new Error('Practice save was not acknowledged.');
   const read = await request('/' + encodeURIComponent(record.participantId));
@@ -31,29 +32,105 @@ export async function savePracticeRecord(record: PracticeRecord) {
   if (!saved || !Object.keys(record).every(key => canonical(saved[key]) === canonical(record[key]))) throw new Error('Practice read-back did not match. Retry saving.');
   return saved as PracticeRecord;
 }
+let durableDrain: Promise<void> | null = null;
+const unpersisted = new Map<string,PracticeRecord>();
+export function whenPracticeSaved(signal?:AbortSignal): Promise<void> {
+  if(signal) return new Promise<void>((resolve,reject)=>{
+    const abort=()=>{signal.removeEventListener('abort',abort);reject(signal.reason??new Error('Practice save wait cancelled.'));};
+    if(signal.aborted) {abort();return;}
+    signal.addEventListener('abort',abort,{once:true});
+    whenPracticeSaved().then(()=>{signal.removeEventListener('abort',abort);if(!signal.aborted)resolve();},error=>{signal.removeEventListener('abort',abort);reject(error);});
+  });
+  if (durableDrain) return durableDrain;
+  durableDrain = (async()=> {
+    for(const record of unpersisted.values()) persistPracticeRecord(record);
+    unpersisted.clear();
+    while (durablePracticePending().length) {
+      const head=durablePracticePending()[0];
+      const saved=await sendPracticeRecord(head);
+      acknowledgePracticeRecord(head,saved);
+    }
+  })().finally(()=>{durableDrain=null;});
+  return durableDrain;
+}
+export async function savePracticeRecord(record: PracticeRecord) {
+  if(record.flowVersion!==5) return sendPracticeRecord(record);
+  unpersisted.set(record.id,record);
+  persistPracticeRecord(record);
+  unpersisted.delete(record.id);
+  await whenPracticeSaved();
+  return durablePracticeRecords().find(r=>r.id===record.id)!;
+}
 export function rehearsalSession(session: ClientSession): ClientSession {
-  return { ...session, stage: 'capture', unlockedThrough: 'capture', capturesMin: 3, capturesMax: 3, capturesPerRound: 3,
+  const count=session.protocolVersion==='classroom-between-subject-v1'?2:3;
+  return { ...session, stage: 'capture', unlockedThrough: 'capture', capturesMin: count, capturesMax: count, capturesPerRound: count,
+    ...(session.protocolVersion==='classroom-between-subject-v1'?{obstacleCount:6}:{}),
     trials: [], runs: [], modelRevisionId: null, trainingRun: null, openCapture: null, pendingReplacements: [] };
 }
 
 // Private in-memory scope: never written to measured session/collection storage.
 // Failed queue heads are retained verbatim; Retry does not fabricate success.
+export async function restorePracticeAttempt(session: ClientSession, changed: () => void) {
+  const p=session.protocolState?.practice;
+  if(session.protocolVersion!=='classroom-between-subject-v1'||!p?.attemptId||!['required','in_progress'].includes(p.status)) return null;
+  const read=await request('/'+encodeURIComponent(session.participantId));
+  const records=(read.records as PracticeRecord[]).filter(r=>r.flowVersion===5&&r.participantId===session.participantId
+    &&r.experimentId===session.experimentId&&r.sessionId===session.sessionId&&r.generation===session.generation
+    &&r.round===session.round&&r.condition===session.condition&&r.attemptId===p.attemptId);
+  const rest=[...records].reverse().find(r=>r.kind==='rest');
+  if(!rest) return null;
+  const checkpoint=loadPracticeCheckpoint(rest);
+  const removed=new Set(records.filter(r=>r.kind==='removed').map(r=>r.referenceId));
+  const captures=records.filter(r=>r.kind==='capture'&&!removed.has(r.id));
+  const trials=captures.map((r,index)=>{
+    const points=r.points,values=points.map(p=>p.value),peak=Math.max(0,...values.map(Math.abs));
+    return {id:r.id,gestureId:String(r.gestureId),gestureName:String(r.gestureName??r.gestureId),pairIndex:index+1,
+      capturedAt:Number(r.createdAt),triggeredAt:Number(r.triggeredAt),completedAt:Number(r.completedAt),
+      centerDurationMs:Number(r.centerDurationMs),attemptId:String(r.captureAttemptId),condition:r.condition,
+      calibration:r.calibration as import('./frozenCalibration.mjs').FrozenCalibration, firstCrossingAt:r.firstCrossingAt as number|null,
+      preTriggerPointCount:Number(r.preTriggerPointCount),points,quality:'usable' as const,
+      metrics:{rms:Math.sqrt(values.reduce((s,v)=>s+v*v,0)/(values.length||1)),peak,range:values.length?Math.max(...values)-Math.min(...values):0,durationMs:points.length?points[points.length-1].time-points[0].time:0}};
+  });
+  const base=rehearsalSession(session);
+  const cp=checkpoint?.session;
+  const validCheckpoint=cp && cp.sessionId===session.sessionId && cp.trials.every(t=>captures.some(r=>r.id===t.id));
+  const restored:ClientSession={...base,...(validCheckpoint?{stage:cp.stage,unlockedThrough:cp.unlockedThrough,runs:cp.runs,
+    modelRevisionId:cp.modelRevisionId}:{}),trials,openCapture:null,trainingRun:null};
+  const archive=new PracticeArchive(rest,changed);
+  archive.saved.splice(0,archive.saved.length,...records);
+  return {rest,session:restored,archive};
+}
+
 export class PracticeArchive {
   readonly scope: string;
   readonly saved: PracticeRecord[];
   readonly pending: PracticeRecord[] = [];
   error = '';
   private draining: Promise<void> | null = null;
-  constructor(readonly rest: PracticeRecord, private changed: () => void) {
+  constructor(public rest: PracticeRecord, private changed: () => void) {
     this.scope = `practice:${rest.participantId}:${rest.generation}:${rest.attemptId}`;
     this.saved = [rest];
+    if(rest.flowVersion===5) {
+      this.saved.push(...durablePracticeRecords().filter(r=>r.attemptId===rest.attemptId&&r.sessionId===rest.sessionId&&r.id!==rest.id));
+      this.pending.push(...durablePracticePending().filter(r=>r.attemptId===rest.attemptId&&r.sessionId===rest.sessionId));
+    }
   }
   record(kind: string, extra: Record<string, unknown> = {}): PracticeRecord {
     const { calibration: _calibration, timing: _timing, ...restScope } = this.rest;
     return { ...restScope, id: collectionId('practice-record'), kind, points: [], createdAt: Date.now(), ...extra };
   }
+  completion(extra: Record<string,unknown>): PracticeRecord {
+    if(this.rest.flowVersion!==5) return this.record('completed',extra);
+    const existing=existingPracticeCompletion(this.rest) ?? [...this.pending,...this.saved].find(r=>r.kind==='completed');
+    if(existing) return existing;
+    const record=this.record('completed',extra);
+    persistPracticeRecord(record); // identity and payload exist durably before the first POST
+    return record;
+  }
   enqueue(record: PracticeRecord) {
-    this.pending.push(record); this.changed();
+    if(!this.pending.some(r=>r.id===record.id)&&!this.saved.some(r=>r.id===record.id)) this.pending.push(record);
+    if(this.rest.flowVersion===5) unpersisted.set(record.id,record);
+    this.changed();
     return this.flush();
   }
   flush(): Promise<void> {
@@ -106,6 +183,9 @@ export class PracticeArchive {
         // Snapshot the exact model input IDs, not a later edited dataset.
         const training = [...this.pending, ...this.saved].find(record => record.id === run.modelRevisionId);
         void this.enqueue(this.record('game', { id: run.id, trainingId: run.modelRevisionId, sampleIds: training?.sampleIds ?? [],
+          ...(this.rest.flowVersion===5?{protocolVersion:run.protocolVersion,expectedTrialCount:run.expectedTrialCount,trialSequence:run.trialSequence,
+            runId:run.runId,runKind:run.runKind,completionStatus:run.completionStatus,modelRevisionId:run.modelRevisionId,runOwner:run.runOwner,
+            startedAt:run.startedAt,endedAt:run.endedAt,streamReady:run.streamReady}:{}),
           gameScore: run.gameScore, difficulty: run.difficulty, outcomes: run.outcomes,
           obstacleSuccess: run.obstacleSuccess ?? null }));
       }

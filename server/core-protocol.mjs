@@ -3,10 +3,10 @@ export const PILOT_PROTOCOL = 'between-subject-v2';
 export const PREVIOUS_PILOT_PROTOCOL = 'between-subject-v1';
 export const HISTORICAL_PILOT_PROTOCOL = 'within-subject-v1';
 export const PILOT_GESTURES = ['wrist-up', 'wrist-down'];
-export function isPilot(record) { return [PILOT_PROTOCOL,PREVIOUS_PILOT_PROTOCOL,HISTORICAL_PILOT_PROTOCOL].includes(record?.protocol_version); }
+export function isPilot(record) { return ['classroom-between-subject-v1',PILOT_PROTOCOL,PREVIOUS_PILOT_PROTOCOL,HISTORICAL_PILOT_PROTOCOL].includes(record?.protocol_version); }
 export function pilotRepetitions(record) { return record?.protocol_version === HISTORICAL_PILOT_PROTOCOL ? 2 : 1; }
 export function conditionOrder(participant) {
- if([PILOT_PROTOCOL,PREVIOUS_PILOT_PROTOCOL].includes(participant.protocol_version)) return [participant.condition];
+ if(['classroom-between-subject-v1',PILOT_PROTOCOL,PREVIOUS_PILOT_PROTOCOL].includes(participant.protocol_version)) return [participant.condition];
  return participant.condition_order === 'threshold,button' ? ['threshold','button'] : ['button','threshold'];
 }
 export function protocolSequence() {

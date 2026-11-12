@@ -5,7 +5,7 @@ import { useCoreCaptureContextArchive } from './useCoreCaptureContextArchive';
 import { pickSession } from './ParticipantGate';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { isPilotProtocol, requiresCollectionSurvey, practiceDisposition, skipGesturePractice } from './api';
+import { CLASSROOM_PROTOCOL, isPilotProtocol, requiresCollectionSurvey, practiceDisposition, skipGesturePractice } from './api';
 import {
   Activity,
   ArrowRight,
@@ -51,7 +51,7 @@ import {
   whenCollectionSaved,
   type CollectionContext,
 } from './collection';
-import { DEFAULT_DIFFICULTY, registerGameRunListener, type StoredGameRun } from './gameHandoff';
+import { DEFAULT_DIFFICULTY, registerGameRunListener, type StoredGameRun, type GameRunOwner } from './gameHandoff';
 import SampleGraphPanel from './SampleGraphPanel';
 import { INFERENCE_WINDOW_MS } from './evaluationProtocol.mjs';
 import ResultsPanel from './ResultsPanel';
@@ -59,7 +59,8 @@ import GuidedPractice from './GuidedPractice';
 import PracticeGuide from './PracticeGuide';
 import { practiceGuidance } from './practiceGuidance';
 import type { FrozenCalibration } from './frozenCalibration.mjs';
-import { PracticeArchive, rehearsalSession } from './practiceArchive';
+import { savePracticeCheckpoint } from './durablePractice';
+import { PracticeArchive, rehearsalSession, whenPracticeSaved, restorePracticeAttempt } from './practiceArchive';
 import { gestureQuotas, keptForGesture, sampleNumber, samplesComplete } from './samplePlan';
 import { alignWaveform, displayEnvelopeWaveform, sharedWaveDomain, type WaveDomain } from './waveScale';
 import {
@@ -473,6 +474,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   const activeGameRef = useRef<{
     participantId: string; sessionId: string; generation: number; round: number;
     condition: Assignment; modelRevisionId: string | null; source: SignalSourceMode;
+    runOwner?: GameRunOwner;
     evidenceKind: 'practice' | 'synthetic-test' | 'measured-live';
   } | null>(null);
   const lockOperation = useRef(false);
@@ -514,18 +516,29 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     if (submissionOperation.current || sessionRef.current?.stage === 'done') {
       items = items.filter(item => item.kind !== 'meta' && item.kind !== 'checkpoint');
     }
+    const owner = sessionRef.current;
+    // Classroom evidence is always stamped with its frozen, server-issued snapshot; the server still verifies it exactly.
+    if (owner?.protocolVersion === CLASSROOM_PROTOCOL && owner.classroom) {
+      items = items.map(item => ({ ...item, record: { ...item.record, classroom: owner.classroom, purpose: 'measured' } }) as unknown as typeof item);
+    }
     return recordMeasuredCollection(participantId, items);
   }, []);
   useEffect(() => {
     if (!measuredSession || !isPilotProtocol(measuredSession.protocolVersion)) return;
     let cancelled = false;
-    whenCollectionSaved().then(() => joinStudy(measuredSession.participantId)).then(joined => {
+    whenPracticeSaved().then(()=>whenCollectionSaved()).then(() => joinStudy(measuredSession.participantId)).then(async joined => {
       if (cancelled) return;
       if (pendingRoundIntent()) { setServerVerified(true); return; }
       if (joined.status === 'completed' && joined.repeatRoundsVersion !== 1) { clearClientSession(); navigate('/'); return; }
       const restored = pickSession(joined, measuredSession);
+      const practice=await restorePracticeAttempt(restored,()=>refreshArchive(value=>value+1));
+      if(cancelled) return;
       setMeasuredSession(restored);
-      setPracticeMode(restored.stage === 'capture' && !restored.trials.length && !practiceDisposition(restored) ? 'setup' : 'measured');
+      if(practice) {
+        practiceArchive.current=practice.archive;setRehearsal(practice.session);setPracticeMode('rehearsal');
+        revisionRef.current=practice.session.modelRevisionId;
+        setCaptureIntroduced(practice.session.trials.length>0);setFirstSampleExplained(practice.session.trials.length>0);
+      } else setPracticeMode(restored.stage === 'capture' && !restored.trials.length && !practiceDisposition(restored) ? 'setup' : 'measured');
       setServerVerified(true);
     }).catch(cause => { if (!cancelled) setSaveError(cause instanceof Error ? cause.message : 'Rejoin required before continuing.'); });
     return () => { cancelled = true; };
@@ -550,6 +563,12 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   const [notice, setNotice] = useState('Start the stream, then perform the gesture.');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [practiceStorageError,setPracticeStorageError]=useState('');
+  useEffect(()=>{
+    if(!rehearsal||practiceArchive.current?.rest.flowVersion!==5) return;
+    try { savePracticeCheckpoint(practiceArchive.current.rest,rehearsal);setPracticeStorageError(''); }
+    catch(cause) {setPracticeStorageError(cause instanceof Error?cause.message:'Practice checkpoint storage failed.');}
+  },[rehearsal]);
   const [modelState, setModelState] = useState<ConditionModelState | null>(null);
   const [training, setTraining] = useState(false);
   // This ref locks handlers synchronously, including callbacks from an older
@@ -633,8 +652,18 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   const inPractice = practiceMode === 'rehearsal';
   const briefPractice = inPractice && (session?.protocolVersion === 'between-subject-v1' || session?.protocolVersion === 'between-subject-v2');
   const currentPractice = practiceDisposition(measuredSession);
-  const practiceRequired = session?.protocolVersion === 'between-subject-v2' && !currentPractice;
+  const practiceRequired = (session?.protocolVersion === 'between-subject-v2' || session?.protocolVersion === CLASSROOM_PROTOCOL) && !currentPractice;
   const practiceActive = practiceSetup || recalibrating;
+  const gameRunOwner=useMemo<GameRunOwner|undefined>(()=>{
+    const c=session?.classroom;
+    if(session?.protocolVersion!==CLASSROOM_PROTOCOL||!c||!session.modelRevisionId) return undefined;
+    return {participantId:session.participantId,experimentId:session.experimentId,sessionId:session.sessionId,
+      generation:session.generation,round:session.round,condition:session.condition,modelRevisionId:session.modelRevisionId,
+      purpose:inPractice?'practice':'measured',configurationDigest:c.configurationDigest,deviceId:c.deviceId,
+      classroomId:c.classroomId,classroomSessionId:c.classroomSessionId,
+      ...(inPractice?{practiceAttemptId:practiceArchive.current?.rest.attemptId}:{}),};
+  },[session?.participantId,session?.experimentId,session?.sessionId,session?.generation,session?.round,session?.condition,
+    session?.modelRevisionId,session?.classroom?.configurationDigest,inPractice]);
   const recoveryDialogKey = JSON.stringify([calibrationScope, streamEpoch, isStreaming]);
   const showRecoveryDialog = signalMode === 'live' && !!streamInterruptionReason && stage !== 'done'
     && !submissionOperation.current && (!isStreaming || !calibration) && (!isStreaming || !practiceActive)
@@ -721,7 +750,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     setRetryingRecovery(false);
     return () => { recoveryRetryOperation.current = null; };
   }, [recoveryRetryScope, recorderAttempt, captureContextArchive.recorder]);
-  const armed = readyCueId === recorderAttempt.attemptId && !recoveryError && !opportunityTimedOut && serverVerified && !datasetLocked && !practiceActive && !saving && !training && stage === 'capture' && isStreaming && !(signalMode === 'live' && streamInterruptionReason && !calibration) && !selectedFull && !countingDown && (session?.protocolVersion === 'between-subject-v2' ? calibration !== null && (inPractice || !practiceRequired) : manualTrigger || calibration !== null) && (!inPractice || captureIntroduced) && gameIntroduction === null;
+  const armed = !practiceStorageError && readyCueId === recorderAttempt.attemptId && !recoveryError && !opportunityTimedOut && serverVerified && !datasetLocked && !practiceActive && !saving && !training && stage === 'capture' && isStreaming && !(signalMode === 'live' && streamInterruptionReason && !calibration) && !selectedFull && !countingDown && ((session?.protocolVersion === 'between-subject-v2' || session?.protocolVersion === CLASSROOM_PROTOCOL) ? calibration !== null && (inPractice || !practiceRequired) : manualTrigger || calibration !== null) && (!inPractice || captureIntroduced) && gameIntroduction === null;
   const latestSourceTime = useRef(0); latestSourceTime.current = recordingSignalData[recordingSignalData.length - 1]?.time ?? Date.now();
   useEffect(() => () => {
     // Changing the displayed cue cancels an uncaptured opportunity, not the
@@ -1097,16 +1126,32 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     const interrupted = handoff.completionStatus === 'incomplete';
     if (recoveryBlocked.current && !interrupted) return;
     const launched = activeGameRef.current;
+    if(current.protocolVersion===CLASSROOM_PROTOCOL) {
+      const owner=launched?.runOwner;
+      if(!owner||!handoff.runOwner||Object.keys(owner).length!==Object.keys(handoff.runOwner).length
+        ||!Object.entries(owner).every(([key,value])=>handoff.runOwner![key as keyof GameRunOwner]===value)
+        ||owner.participantId!==current.participantId||owner.sessionId!==current.sessionId||owner.generation!==current.generation
+        ||owner.round!==current.round||owner.condition!==current.condition||owner.modelRevisionId!==current.modelRevisionId
+        ||owner.purpose!==(modeRef.current==='rehearsal'?'practice':'measured')) return;
+      const count=owner.purpose==='practice'?6:current.classroom!.counts.measuredGameTrials;
+      const sequence=owner.purpose==='practice'?current.practiceSequence:current.officialSequence;
+      if(handoff.protocolVersion!==CLASSROOM_PROTOCOL||handoff.expectedTrialCount!==count
+        ||JSON.stringify(handoff.trialSequence??handoff.officialSequence)!==JSON.stringify(sequence)
+        ||!handoff.completionStatus||handoff.outcomes.length>count
+        ||(handoff.completionStatus==='complete'&&handoff.outcomes.length!==count)) return;
+    }
     if (!isModelReady(modelScope(current), current.condition, current.trials.map((trial) => trial.id)) && !interrupted) return;
     if (interrupted && (!launched || launched.participantId !== current.participantId || launched.sessionId !== current.sessionId
       || launched.generation !== current.generation || launched.round !== current.round || launched.condition !== current.condition)) return;
     if (handoff.runId && current.runs.some(run=>run.id===handoff.runId)) return;
     if (modeRef.current !== 'rehearsal' && isPilotProtocol(current.protocolVersion)) {
-      if (!handoff.runKind || !handoff.completionStatus || (handoff.completionStatus === 'complete' && (handoff.outcomes.length!==20 || JSON.stringify(handoff.officialSequence)!==JSON.stringify(current.officialSequence)))) {
+      if (!handoff.runKind || !handoff.completionStatus || (handoff.completionStatus === 'complete' && (handoff.outcomes.length!==(current.protocolVersion===CLASSROOM_PROTOCOL?current.classroom!.counts.measuredGameTrials:20) || JSON.stringify(handoff.officialSequence)!==JSON.stringify(current.officialSequence)))) {
         setNotice('The game did not return a complete protocol result. No official result was recorded.'); return;
       }
     }
     const run: StoredGameRun = {
+      ...(current.protocolVersion===CLASSROOM_PROTOCOL?{protocolVersion:CLASSROOM_PROTOCOL,expectedTrialCount:handoff.expectedTrialCount,
+        trialSequence:handoff.trialSequence,runOwner:handoff.runOwner,purpose:modeRef.current==='rehearsal'?'practice':'measured',classroom:current.classroom}:{}),
       runKind: handoff.runKind ?? (modeRef.current === 'rehearsal' ? 'practice' : current.runs.some(r=>r.condition===current.condition && r.round===current.round && r.runKind==='official' && r.completionStatus==='complete') ? 'replay' : 'official'),
       completionStatus: handoff.completionStatus ?? 'complete',
       runId: handoff.runId,
@@ -1310,7 +1355,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     activeGameRef.current = {
       participantId: session.participantId, sessionId: session.sessionId, generation: session.generation,
       round: session.round, condition, modelRevisionId: session.modelRevisionId ?? revisionRef.current,
-      source: signalMode, evidenceKind: inPractice ? 'practice' : session.isTestParticipant ? 'synthetic-test' : 'measured-live',
+      runOwner:gameRunOwner,source: signalMode, evidenceKind: inPractice ? 'practice' : session.isTestParticipant ? 'synthetic-test' : 'measured-live',
     };
   }
   const gamePredictionEngine = getConditionPredictionEngine(
@@ -1400,7 +1445,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   };
 
   const trainModel = async () => {
-    if (submissionOperation.current || recoveryBlocked.current || sessionRef.current !== session || briefPractice) return;
+    if (practiceStorageError || submissionOperation.current || recoveryBlocked.current || sessionRef.current !== session || briefPractice) return;
     if (!serverVerified || !roundComplete || trainingOperation.current || lockOperation.current || isRecording || countingDown || openCapture.current || (!inPractice && isPilotProtocol(session.protocolVersion) && captureContextArchive.recorder.pendingWindowCount > 0)) return;
     if (!inPractice && isPilotProtocol(session.protocolVersion) && ((requiresCollectionSurvey(session.protocolVersion) && !session.protocolState?.survey) || practiceRequired || (datasetLocked && modelReady))) return;
     const origin = session;
@@ -1414,7 +1459,8 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     const updateOrigin = archive ? setRehearsal : setMeasuredSession;
     const collect = archive
       ? (items: Parameters<typeof recordMeasuredCollection>[1]) => archive.collect(items)
-      : (items: Parameters<typeof recordMeasuredCollection>[1]) => recordMeasuredCollection(origin.participantId, items);
+      : (items: Parameters<typeof recordMeasuredCollection>[1]) => recordMeasuredCollection(origin.participantId, origin.protocolVersion === CLASSROOM_PROTOCOL && origin.classroom
+        ? items.map(item => ({ ...item, record: { ...item.record, classroom: origin.classroom, purpose: 'measured' } }) as unknown as typeof item) : items);
     const barrier = () => archive ? archive.barrier() : whenCollectionSaved();
     setTraining(true);
     setModelState((current) => (current ? { ...current, status: 'training', error: '' } : current));
@@ -1484,7 +1530,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   };
 
   const practiceGuide = inPractice && !practiceActive ? practiceGuidance({
-    brief: briefPractice, stage: gameIntroduction ? 'game-introduction' : stage, condition: session.condition, streaming: isStreaming, calibrated: calibration !== null,
+    classroom:session.protocolVersion===CLASSROOM_PROTOCOL, brief: briefPractice, stage: gameIntroduction ? 'game-introduction' : stage, condition: session.condition, streaming: isStreaming, calibrated: calibration !== null,
     introduced: captureIntroduced, firstSampleExplained, sampleCount: trials.length, selectedFull, roundComplete,
     gestureName: gesture.name, nextGesture: missingQuotas[0]?.gesture.name ?? 'the next gesture', relax: isRelax, manual: manualTrigger,
     recording: isRecording, countdown: countingDown, inspecting: inspectedTrialId !== null, training,
@@ -1583,7 +1629,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   };
 
   const finishRound = async () => {
-    if (submissionOperation.current?.inFlight || submissionOperation.current?.phase === 'complete' || recoveryBlocked.current || !roundComplete || trainingOperation.current || practiceExitOperation.current) return;
+    if (practiceStorageError || submissionOperation.current?.inFlight || submissionOperation.current?.phase === 'complete' || recoveryBlocked.current || !roundComplete || trainingOperation.current || practiceExitOperation.current) return;
     if (practiceArchive.current) {
       const archive = practiceArchive.current;
       const snapshot = session;
@@ -1599,14 +1645,15 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
         const removed = archive.saved.find(record => record.kind === 'removed');
         const game = [...snapshot.runs].reverse().find(run => run.modelRevisionId === snapshot.modelRevisionId && run.outcomes.some(item => item.result !== 'recording_failure'));
         const brief = archive.rest.flowVersion === 4;
-        if (!reviewed || (!brief && (!removed || !game || !isModelReady(archive.scope, snapshot.condition, snapshot.trials.map(trial => trial.id))))) throw new Error(brief ? 'Inspect a retained example before measured collection.' : 'Inspect a retained sample, remove and replace an example, train, and finish an actual game before collection.');
-        await archive.enqueue(archive.record('completed', { restId: archive.rest.id, sampleIds: snapshot.trials.map(trial => trial.id),
-          reviewedId: reviewed.referenceId, ...(removed ? { removedId: removed.id } : {}),
+        const classroom = archive.rest.flowVersion === 5;
+        if ((!classroom && !reviewed) || (!brief && ((!classroom && !removed) || !game || (classroom && (game.completionStatus!=='complete'||game.outcomes.length!==6)) || !isModelReady(archive.scope, snapshot.condition, snapshot.trials.map(trial => trial.id))))) throw new Error(brief ? 'Inspect a retained example before measured collection.' : 'Inspect a retained sample, remove and replace an example, train, and finish an actual game before collection.');
+        await archive.enqueue(archive.completion( { restId: archive.rest.id, sampleIds: snapshot.trials.map(trial => trial.id),
+          ...(reviewed?{reviewedId:reviewed.referenceId}:{}), ...(removed ? { removedId: removed.id } : {}),
           ...(!brief ? { trainingId: snapshot.modelRevisionId, gameId: game!.id } : {}) }));
         if (finishToken.current !== token) return;
         if (archive.pending.length || archive.error) throw new Error(archive.error || 'Practice completion is still waiting to save.');
         if (sessionRef.current !== snapshot) throw new Error('Practice changed while saving. Retry from Results.');
-        if (snapshot.protocolVersion === 'between-subject-v2') {
+        if (snapshot.protocolVersion === 'between-subject-v2' || snapshot.protocolVersion === CLASSROOM_PROTOCOL) {
           const joined = await joinStudy(snapshot.participantId);
           if (finishToken.current !== token) return;
           if (sessionRef.current !== snapshot) throw new Error('Practice changed while confirming completion. Retry from Results.');
@@ -1840,13 +1887,17 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
           onComplete={(rest) => {
             if (trainingOperation.current || !isStreaming || !rest.calibration) return;
             setCalibrationState({ scope: calibrationScope, epoch: streamEpoch, value: rest.calibration as FrozenCalibration });
-            if (recalibrating) { setRecalibrating(false); return; }
+            if (recalibrating) {
+              if(practiceArchive.current?.rest.flowVersion===5) practiceArchive.current.rest=rest;
+              setRecalibrating(false); return;
+            }
+            if(session.protocolVersion===CLASSROOM_PROTOCOL && practiceDisposition(session)) return;
             setCaptureIntroduced(false); setFirstSampleExplained(false); setGameIntroduction(null); setIntroducedGameRevision(null);
             practiceArchive.current = new PracticeArchive(rest, () => refreshArchive(value => value + 1));
             revisionRef.current = null; openCapture.current = null;
             setRehearsal(rehearsalSession(session)); setGestureId(DEFAULT_GESTURES[0].id); setPracticeMode('rehearsal');
           }} />}
-        {practiceGuide && inspectedTrialId === null && <PracticeGuide step={practiceGuide} busy={isRecording || countingDown || training || saving} />}
+        {inPractice && <div data-study-layout="practice-guidance-slot" className="h-64 overflow-hidden">{practiceGuide && <PracticeGuide step={practiceGuide} busy={isRecording || countingDown || training || saving} />}</div>}
         {inPractice && gameIntroduction && <section aria-label="Practice game introduction" className="rounded-3xl border border-cyan-300/40 bg-slate-900 p-6 text-white">
           <p className="text-sm uppercase tracking-wide text-cyan-200">Before the practice game</p>
           <h1 className="mt-2 text-2xl">Try your practice model, not a surprise task</h1>
@@ -1864,10 +1915,18 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
         </section>}
         {inPractice && !gameIntroduction && <section aria-label="Practice objective" className="rounded-3xl border-2 border-cyan-300/50 bg-slate-900 p-5">
           <p className="text-sm font-semibold uppercase tracking-wider text-cyan-200">{briefPractice ? 'Practice — examples stay separate' : 'Practice — separate model and records'}</p>
-          <p className="mt-2 text-sm text-slate-200">Keep your palm down. Wrist up means bend your wrist upward (extension); Wrist down means bend it downward (flexion). Practise three examples of each. Rest between movements; resting is setup, not a gesture class.</p>
-          {practiceArchive.current && <p className="mt-2 text-xs text-slate-300">{practiceArchive.current.pending.length ? `${practiceArchive.current.pending.length} practice records waiting to save` : 'Practice records saved and read back'}</p>}
-          <DismissibleNotice message={practiceArchive.current?.error ?? ''} summary="Practice save issue" />
-          {!!practiceArchive.current?.pending.length && <button data-practice-target="practice-save-retry" type="button" className="mt-3 rounded-xl border border-white/30 px-4 py-2" onClick={() => void practiceArchive.current?.flush()}>Retry saving practice</button>}
+          <p className="mt-2 text-sm text-slate-200">Keep your palm down. Wrist up means bend your wrist upward (extension); Wrist down means bend it downward (flexion). Practise {session.protocolVersion===CLASSROOM_PROTOCOL?'two':'three'} examples of each. Rest between movements; resting is setup, not a gesture class.</p>
+          <div data-study-layout="practice-save-status" className="mt-2 h-32 overflow-y-auto" aria-live="polite">
+              {practiceArchive.current && <p className="text-xs text-slate-300">{practiceArchive.current.pending.length ? `${practiceArchive.current.pending.length} practice records waiting to save` : 'Practice records saved and read back'}</p>}
+          <DismissibleNotice message={practiceStorageError || practiceArchive.current?.error || ''} summary="Practice save issue" />
+          {(!!practiceStorageError || !!practiceArchive.current?.pending.length) && <button data-practice-target="practice-save-retry" type="button" className="mt-3 rounded-xl border border-white/30 px-4 py-2" onClick={() => {
+              if(practiceArchive.current && rehearsal) {
+                try { savePracticeCheckpoint(practiceArchive.current.rest,rehearsal);setPracticeStorageError(''); }
+                catch(cause) {setPracticeStorageError(cause instanceof Error?cause.message:'Practice storage failed.');return;}
+              }
+              void practiceArchive.current?.flush();
+            }}>Retry saving practice</button>}
+            </div>
         </section>}
         {!practiceActive && <StepMap stage={stage} round={session.round} repetitions={session.repeatRoundsVersion === 1 ? undefined : session.repetitions} reachedIndex={reachedIndex} canVisit={canVisit} onSelect={goTo} />}
         {!practiceSetup && stage === 'capture' && !inPractice && !(session.protocolVersion === 'between-subject-v2' && currentPractice) && <button type="button" data-practice-entry disabled={!!recoveryError || isRecording || countingDown || saving || training}
@@ -2162,7 +2221,11 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
 
         {stage === 'game' && modelReady && (
           <GameScreen
-            tutorialPractice={!inPractice && currentPractice ? {
+            protocolVersion={session.protocolVersion}
+            expectedTrialCount={session.protocolVersion===CLASSROOM_PROTOCOL?(inPractice?6:session.classroom!.counts.measuredGameTrials):undefined}
+            trialSequence={session.protocolVersion===CLASSROOM_PROTOCOL && inPractice?session.practiceSequence:undefined}
+            runOwner={gameRunOwner}
+            tutorialPractice={session.protocolVersion!==CLASSROOM_PROTOCOL && !inPractice && currentPractice && (currentPractice.status==='completed'||currentPractice.status==='skipped') ? {
               status: currentPractice.status,
               scopeKey: `${session.participantId}:${session.sessionId}:${session.generation}:${session.round}:${condition}:tutorial-v8`,
             } : undefined}
@@ -2239,7 +2302,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
             onContinue={() => void finishRound()}
             datasetLocked={datasetLocked}
             continueEnabled={!recoveryError && roundComplete && (inPractice || !isPilotProtocol(session.protocolVersion) || session.runs.some(run => run.runKind === 'official' && run.completionStatus === 'complete' && run.round === session.round && run.condition === condition)) && (!inPractice || (modelReady && session.runs.some(run => run.modelRevisionId === session.modelRevisionId && run.outcomes.some(item => item.result !== 'recording_failure'))))}
-            continueLabel={submissionOperation.current?.phase === 'uncertain' ? 'Retry submission' : inPractice ? 'Begin collection' : session.protocolVersion === 'between-subject-v2' || session.protocolVersion === 'between-subject-v1' ? 'Submit session' : session.round >= session.repetitions ? 'Finish session' : 'Continue'}
+            continueLabel={submissionOperation.current?.phase === 'uncertain' ? 'Retry submission' : inPractice ? 'Begin collection' : session.protocolVersion === CLASSROOM_PROTOCOL || session.protocolVersion === 'between-subject-v2' || session.protocolVersion === 'between-subject-v1' ? 'Submit session' : session.round >= session.repetitions ? 'Finish session' : 'Continue'}
             saving={saving}
             saveError={saveError}
           /></div>

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {readDevice,patchDevice,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
 import {readFinalization,writeFinalization,commitFinalization} from './finalization-journal.mjs';
 import {readAdvance,writeAdvance,commitAdvance} from './round-advance-journal.mjs';
 import { PILOT_PROTOCOL, PREVIOUS_PILOT_PROTOCOL, HISTORICAL_PILOT_PROTOCOL, PILOT_GESTURES, isPilot, pilotRepetitions, conditionOrder, protocolSequence } from './core-protocol.mjs';
@@ -10,6 +11,8 @@ import { sanitizePracticeRecord, canonicalPractice } from './practice-records.mj
 import { withPracticeTiming, validatePracticePoints } from '../src/app/study/practice.mjs';
 import { restCalibration, sameCalibration } from '../src/app/study/frozenCalibration.mjs';
 
+const isCurrentProtocol = r => r?.protocol_version===PILOT_PROTOCOL || isClassroom(r);
+const classroomEvidence = p => isClassroom(p)?{classroom:p.classroom,purpose:'measured',protocolVersion:CLASSROOM_PROTOCOL}:{};
 const ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const EXPERIMENT_HEADERS = ['id', 'name', 'repetitions', 'captures_per_round', 'captures_min', 'captures_max', 'obstacle_count', 'starting_lives', 'status', 'notes', 'created_at', 'protocol_version'];
 const DEFAULT_OBSTACLE_COUNT = 20;
@@ -223,6 +226,14 @@ function readJsonFiles(directory) {
     .filter(Boolean);
 }
 
+function readJsonFilesStrict(directory) {
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory).filter(n => n.endsWith('.json')).map(n => {
+    try { return JSON.parse(fs.readFileSync(path.join(directory, n), 'utf8')); }
+    catch { throw Object.assign(new Error('Archived Practice record is unreadable; refusing to continue without repair.'), { status: 409 }); }
+  });
+}
+
 function sanitizePoints(points) {
   if (!Array.isArray(points)) return [];
   return points.slice(0, 20000).map((point) => ({
@@ -269,6 +280,8 @@ function sanitizeStoredRun(run, participant) {
     ...(hasRecoveryAccounting ? { startedAt: run.startedAt, endedAt: run.endedAt, activeDurationMs: run.activeDurationMs,
       sourceRecoveryPauses: run.sourceRecoveryPauses.map(({ startedAt, endedAt, reason }) => ({ startedAt, endedAt, reason })) } : {}),
     ...(isPilot(participant) ? { runKind: run.runKind, completionStatus: run.completionStatus, runId: run.runId || run.id, invalidationReason: run.invalidationReason ?? null, startedAt: run.startedAt ?? null, endedAt: run.endedAt ?? null, generation: participantGeneration(participant), signalSource: run.signalSource, streamReady: run.streamReady, evidenceKind: isTestParticipant(participant) ? 'synthetic-test' : 'measured-live', officialSequence: run.officialSequence } : {}),
+    ...classroomEvidence(participant),
+    ...(isClassroom(participant)?{participantId:participant.id,experimentId:participant.experiment_id,expectedTrialCount:run.expectedTrialCount,runOwner:run.runOwner,...(run.trialSequence===undefined?{}:{trialSequence:run.trialSequence})}:{}),
     id: safeToken(run.id, randomId(8, 'RUN-')),
     sessionId: safeToken(run.sessionId, ''),
     round: Number(run.round) || Number(participant.current_round) || 1,
@@ -297,6 +310,7 @@ function summarizeExperiment(experiment, participants) {
   const game = gameLimits(experiment);
   return {
     id: experiment.id,
+    ...(isClassroom(experiment)?{classroom:experiment.classroom,configurationLocked:experiment.configurationLocked,lockedAt:experiment.lockedAt??null}:{}),
     protocolVersion: experiment.protocol_version || 'legacy-fixed-v1',
     name: experiment.name,
     repetitions: Number(experiment.repetitions),
@@ -340,6 +354,7 @@ function presentParticipant(participant, repetitions) {
     : Math.max(0, currentRound - 1);
   return {
     id: participant.id,
+    ...(isClassroom(participant)?{classroom:participant.classroom}:{}),
     protocolVersion: participant.protocol_version || 'legacy-fixed-v1',
     conditionOrder: isPilot(participant) ? conditionOrder(participant) : [participant.condition],
     groupCode: participant.group_code || null,
@@ -370,23 +385,33 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   const settingsPath = path.join(dataDir, 'settings.json');
   const sessionsDir = path.join(dataDir, 'sessions');
 
-  const load = () => ({
-    experiments: readTable(experimentsPath, EXPERIMENT_HEADERS),
-    participants: readTable(participantsPath, PARTICIPANT_HEADERS),
-    rounds: readTable(roundsPath, ROUND_HEADERS),
-    settings: readSettings(settingsPath),
-  });
-
-  const saveExperiments = (records) => writeTable(experimentsPath, EXPERIMENT_HEADERS, records.map(withSampleLimits));
-  const saveParticipants = (records) => writeTable(participantsPath, PARTICIPANT_HEADERS, records.map((participant) => ({
-    ...participant,
-    generation: String(participantGeneration(participant)),
-    is_test_participant: String(isTestParticipant(participant)),
-  })));
-  const saveRounds = (records) => writeTable(roundsPath, ROUND_HEADERS, records.map((round) => ({
-    ...round,
-    saved_count: round.saved_count || round.trial_count || '0',
-  })));
+  const load = () => {
+    const classroomExperiments=readClassroomTable(dataDir,'experiments'),classroomParticipants=readClassroomTable(dataDir,'participants');
+    if(classroomExperiments.length||classroomParticipants.length){
+      const device=readDevice(dataDir);
+      for(const e of classroomExperiments){
+        validateClassroomConfig(e.classroom,device);
+        if(!isClassroom(e)||Number(e.captures_min)!==e.classroom.counts.measuredExamplesPerGesture||Number(e.captures_max)!==e.classroom.counts.measuredExamplesPerGesture||Number(e.captures_per_round)!==e.classroom.counts.measuredExamplesPerGesture||Number(e.obstacle_count)!==e.classroom.counts.measuredGameTrials||e.repetitions!=='1')throw Object.assign(new Error('Classroom experiment frozen count mismatch.'),{status:409});
+      }
+      for(const p of classroomParticipants){
+        validateClassroomConfig(p.classroom,device);
+        let frozen;try{frozen=JSON.parse(p.frozen_settings);}catch{throw Object.assign(new Error('Missing/corrupt frozen participant configuration.'),{status:409});}
+        if(!isClassroom(p)||!frozen||canonicalPractice(frozen.classroom)!==canonicalPractice(p.classroom)||Number(frozen.captures_min)!==p.classroom.counts.measuredExamplesPerGesture||Number(frozen.captures_max)!==p.classroom.counts.measuredExamplesPerGesture||Number(frozen.obstacle_count)!==p.classroom.counts.measuredGameTrials||p.condition_order!==p.condition)throw Object.assign(new Error('Participant frozen classroom configuration mismatch.'),{status:409});
+        const e=classroomExperiments.find(e=>e.id===p.experiment_id);
+        if(!e||canonicalPractice(e.classroom)!==canonicalPractice(p.classroom)||p.condition!==p.classroom.assignedCondition)throw Object.assign(new Error('Classroom participant configuration/assignment conflict.'),{status:409});
+      }
+    }
+    return {experiments:[...readTable(experimentsPath,EXPERIMENT_HEADERS),...classroomExperiments],participants:[...readTable(participantsPath,PARTICIPANT_HEADERS),...classroomParticipants],rounds:[...readTable(roundsPath,ROUND_HEADERS),...readClassroomTable(dataDir,'rounds')],settings:readSettings(settingsPath)};
+  };
+  const saveMerged=(file,headers,records,name,predicate,normalize=r=>r)=>{
+    const legacy=records.filter(r=>!predicate(r)),old=readTable(file,headers);
+    if(canonicalPractice(old)!==canonicalPractice(legacy))writeTable(file,headers,legacy.map(normalize));
+    const classroom=records.filter(predicate),target=path.join(dataDir,`classroom-${name}.json`);
+    if(classroom.length||fs.existsSync(target))writeClassroomJson(target,classroom);
+  };
+  const saveExperiments=records=>saveMerged(experimentsPath,EXPERIMENT_HEADERS,records,'experiments',isClassroom,withSampleLimits);
+  const saveParticipants=records=>saveMerged(participantsPath,PARTICIPANT_HEADERS,records.map(p=>isClassroom(p)?{...p,generation:String(participantGeneration(p)),is_test_participant:String(isTestParticipant(p))}:p),'participants',isClassroom,p=>({...p,generation:String(participantGeneration(p)),is_test_participant:String(isTestParticipant(p))}));
+  const saveRounds=records=>saveMerged(roundsPath,ROUND_HEADERS,records,'rounds',r=>r.protocol_version===CLASSROOM_PROTOCOL || readClassroomTable(dataDir,'participants').some(p=>p.id===r.participant_id),r=>({...r,saved_count:r.saved_count||r.trial_count||'0'}));
   const runsFile = (participantId) => path.join(sessionsDir, `${participantId}-runs.json`);
   const readRuns = (participantId) => {
     const filePath = runsFile(participantId);
@@ -475,7 +500,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   });
   const buildRestore = (participant) => {
     const round = Number(participant.current_round) || 1;
-    let checkpoint = readJson(checkpointFile(participant.id, participant.current_round, participantGeneration(participant), participant.protocol_version===PILOT_PROTOCOL));
+    let checkpoint = readJson(checkpointFile(participant.id, participant.current_round, participantGeneration(participant), isCurrentProtocol(participant)));
     if (checkpoint && !sameGeneration(checkpoint, participant)) return null;
     if (checkpoint && (Number(checkpoint.round) !== round || (isPilot(participant) && checkpoint.condition !== participant.condition))) checkpoint = null;
     const locked = isPilot(participant) ? protocolState(participant).lock : null;
@@ -611,6 +636,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   };
   const conflict = message => { throw Object.assign(new Error(message), { status: 409 }); };
   const assertScope = (record, participant) => {
+    if(isClassroom(participant)&&record?.classroom!==undefined&&canonicalPractice(record.classroom)!==canonicalPractice(participant.classroom))conflict('Frozen classroom scope mismatch.');
     if (record?.participantId !== undefined && record.participantId !== participant.id) conflict('Participant scope mismatch.');
     if (Number(record?.generation) !== participantGeneration(participant)) conflict('Inactive generation. Rejoin before saving.');
     if (participant.status === 'completed' || Number(record?.round) !== Number(participant.current_round) || record.condition !== participant.condition) conflict('Inactive visit/condition scope. Rejoin before saving.');
@@ -619,9 +645,10 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
     if(bound && bound!==record.sessionId) conflict('This visit is bound to another dataset session. Rejoin to restore its scope.');
   };
   const assertPracticeDecision = (participant, sessionId) => {
-    if(participant.protocol_version!==PILOT_PROTOCOL) return;
+    if(!isCurrentProtocol(participant)) return;
     const decision=protocolState(participant).practice;
-    if(!decision || !['completed','skipped'].includes(decision.status) || decision.sessionId!==sessionId
+    if(isClassroom(participant)){recoverPracticeDecision(participant);assertSavedRest(participant,{sessionId});}
+    if(!decision || !(isClassroom(participant)?['completed','skipped','not_required']:['completed','skipped']).includes(decision.status) || decision.sessionId!==sessionId
       || decision.generation!==participantGeneration(participant) || decision.round!==Number(participant.current_round)
       || decision.condition!==participant.condition) conflict('Complete Practice or record a researcher-controlled skip before measured collection.');
   };
@@ -707,7 +734,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   };
 
   const validateSampleCalibration = (record, participant) => {
-    if(participant.protocol_version===PILOT_PROTOCOL && !record.calibration)
+    if(isCurrentProtocol(participant) && !record.calibration)
       throw Object.assign(new Error('V2 measured sample requires saved rest calibration.'),{status:400});
     if (record.calibration === undefined) return;
     const explicitCenter = record.centerDurationMs === 2000;
@@ -724,7 +751,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       if (!reference || !sameCalibration(record.calibration,reference.calibration)
         || !['participantId','experimentId','sessionId','generation','round','condition','signalSource','channelIndex'].every(key=>record[key]===reference[key]))
         throw Object.assign(new Error('Sample calibration scope mismatch.'),{status:400});
-      if(participant.protocol_version===PILOT_PROTOCOL) validateSavedRest(reference,participant);
+      if(isCurrentProtocol(participant)) validateSavedRest(reference,participant);
     } else if(participant.condition==='threshold' && record.gestureId!=='relax') throw Object.assign(new Error('Threshold sample requires calibration.'),{status:400});
     if(participant.condition==='threshold' && record.gestureId!=='relax' && (!Number.isFinite(record.firstCrossingAt) || record.triggeredAt-record.firstCrossingAt<100))
       throw Object.assign(new Error('Invalid confirmed threshold anchor.'),{status:400});
@@ -748,7 +775,25 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   // Recover the archive-first publication gap without asking a fresh client to replay.
   // Never infer completion from file presence alone: revalidate the full saved chain.
   const recoverPracticeDecision = participant => {
-    if(participant.protocol_version!==PILOT_PROTOCOL)return;
+    if(isClassroom(participant)){
+      const v=protocolState(participant),entries=readCriticalArchive(path.join(collectionDir(sessionsDir,participant.id,v.sessionId),'practice'),'Practice').map(({record})=>record);
+      for(const entry of entries){
+        if(entry.attemptId!==v.practice?.attemptId)conflict('Archived Practice attempt conflict.');
+        const sanitized={...sanitizePracticeRecord(entry,{...participant,status:'in_progress'},entries,{practiceSequence:v.practiceSequence}),isTestParticipant:isTestParticipant(participant)};
+        const {practiceDecisionAt,...evidence}=entry;
+        if(canonicalPractice(sanitized)!==canonicalPractice(evidence))conflict('Invalid classroom Practice archive.');
+      }
+      const completed=entries.filter(r=>r.kind==='completed');if(completed.length>1)conflict('Ambiguous classroom Practice completion.');
+      if(completed.length){const r=completed[0];
+        if(['skipped','not_required'].includes(v.practice.status))conflict('Practice completion conflicts with entry policy.');
+        const next={...v.practice,status:'completed',at:r.practiceDecisionAt,completionId:r.id,trainingId:r.trainingId,gameId:r.gameId};
+        if(!Number.isFinite(next.at))conflict('Practice completion timestamp missing.');
+        if(v.practice.status==='completed'&&canonicalPractice(v.practice)!==canonicalPractice(next))conflict('Practice completion decision mismatch.');
+        if(v.practice.status!=='completed'){v.practice=next;writeJsonAtomic(protocolFile(participant),v);}
+      }else if(v.practice?.status==='completed')conflict('Completed Practice archive missing.');
+      return;
+    }
+    if(!isCurrentProtocol(participant))return;
     const root=path.join(participantRoot(participant.id),'collection');
     const candidates=[];
     for(const session of fs.existsSync(root)?fs.readdirSync(root):[]) {
@@ -792,7 +837,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   };
 
   const sanitizeTraining = (record,participant) => ({
-    revisionId:record.revisionId,trainingAttemptId:record.trainingAttemptId??record.revisionId,generation:participantGeneration(participant),sessionId:record.sessionId,participantId:participant.id,isTestParticipant:isTestParticipant(participant),condition:participant.condition,round:finiteNumber(record.round,1),sampleIds:Array.isArray(record.sampleIds)?record.sampleIds.map(id=>safeToken(id,'')).filter(Boolean):[],classifier:'knn',settings:sanitizeSettings(record.settings),startedAt:finiteNumber(record.startedAt,null),finishedAt:finiteNumber(record.finishedAt,null),status:record.status==='success'?'success':'failure',error:String(record.error||'').slice(0,500),
+    ...classroomEvidence(participant),...(isClassroom(participant)?{experimentId:participant.experiment_id}:{}),revisionId:record.revisionId,trainingAttemptId:record.trainingAttemptId??record.revisionId,generation:participantGeneration(participant),sessionId:record.sessionId,participantId:participant.id,isTestParticipant:isTestParticipant(participant),condition:participant.condition,round:finiteNumber(record.round,1),sampleIds:Array.isArray(record.sampleIds)?record.sampleIds.map(id=>safeToken(id,'')).filter(Boolean):[],classifier:'knn',settings:sanitizeSettings(record.settings),startedAt:finiteNumber(record.startedAt,null),finishedAt:finiteNumber(record.finishedAt,null),status:record.status==='success'?'success':'failure',error:String(record.error||'').slice(0,500),
   });
 
   const assertReadyTraining = (participant, lock) => {
@@ -814,14 +859,16 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
     const runs=readRuns(participant.id);
     const previous=runs.find(r=>r.id===run.id);
     if (previous && !verifyStored) {
+      if(isClassroom(participant)&&(run.purpose!=='measured'||canonicalPractice(run.classroom)!==canonicalPractice(participant.classroom)||run.expectedTrialCount!==previous.expectedTrialCount||canonicalPractice(run.runOwner)!==canonicalPractice(previous.runOwner)))conflict('Saved classroom run retry must repeat its exact purpose, frozen classroom snapshot, count and owner.');
       if(canonicalPractice(previous)!==canonicalPractice(sanitizeStoredRun(run,participant))) conflict('Saved run is immutable.');
       return;
     }
     if(!['complete','incomplete'].includes(run.completionStatus)) conflict('Explicit complete/incomplete result required.');
     if (!run.id || safeToken(run.id)!==run.id || run.runId!==run.id) conflict('Run identity metadata must match the immutable run ID.');
-    const sequence=JSON.parse(participant.official_sequence);
+    const sequence=JSON.parse(participant.official_sequence),expectedTrialCount=isClassroom(participant)?participant.classroom.counts.measuredGameTrials:20;
+    if(isClassroom(participant))validateClassroomGame(run,participant,sequence,'measured',lock.revisionId);
     if(canonicalPractice(run.officialSequence)!==canonicalPractice(sequence)) conflict('Saved sequence required for official and replay.');
-    if(!Number.isFinite(run.startedAt) || !Number.isFinite(run.endedAt) || run.endedAt<run.startedAt || !Array.isArray(run.outcomes) || run.outcomes.length>20 || (run.completionStatus==='complete' && run.outcomes.length!==20)) conflict('Complete indexed run metadata required.');
+    if(!Number.isFinite(run.startedAt) || !Number.isFinite(run.endedAt) || run.endedAt<run.startedAt || !Array.isArray(run.outcomes) || run.outcomes.length>expectedTrialCount || (run.completionStatus==='complete' && run.outcomes.length!==expectedTrialCount)) conflict('Complete indexed run metadata required.');
     if (run.outcomes.some((o,i)=>o.trialIndex!==i+1 || o.attemptId!==`${run.runId}:${i+1}` || o.expectedGestureId!==sequence[i] || !ATTEMPT_RESULTS.has(o.result)
       || !Number.isFinite(o.cueAt) || !Number.isFinite(o.recordingStartedAt) || !Number.isFinite(o.recordingEndedAt)
       || o.cueAt<run.startedAt || o.recordingStartedAt<o.cueAt || o.recordingEndedAt-o.recordingStartedAt!==2000 || o.recordingEndedAt>run.endedAt
@@ -839,7 +886,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       if(!verifyStored && runs.some(r=>r.generation===participantGeneration(participant) && r.round===Number(participant.current_round) && r.sessionId===run.sessionId && r.condition===participant.condition && r.runKind==='official' && r.completionStatus==='complete')) conflict('One official run per condition; use replay.');
       if(run.streamReady!==true || (run.signalSource!=='live' && !isTestParticipant(participant))) conflict('Official game requires actively streaming live EMG.');
       const sequence=JSON.parse(participant.official_sequence);
-      if(canonicalPractice(run.officialSequence)!==canonicalPractice(sequence) || run.outcomes?.length!==20 || run.outcomes.some((o,i)=>o.trialIndex!==i+1 || o.expectedGestureId!==sequence[i] || !ATTEMPT_RESULTS.has(o.result))) conflict('Official game requires the saved balanced20 sequence and ordered outcomes.');
+      if(canonicalPractice(run.officialSequence)!==canonicalPractice(sequence) || run.outcomes?.length!==expectedTrialCount || run.outcomes.some((o,i)=>o.trialIndex!==i+1 || o.expectedGestureId!==sequence[i] || !ATTEMPT_RESULTS.has(o.result))) conflict('Official game requires the saved balanced20 sequence and ordered outcomes.');
     }
   };
 
@@ -912,7 +959,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   const fileHash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const sourceFiles = (p, sessionId) => {
     const walk = dir => fs.existsSync(dir) ? fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):[path.join(dir,e.name)]).filter(f=>f.endsWith('.json')) : [];
-    return [...walk(collectionDir(sessionsDir,p.id,sessionId)),protocolFile(p),finalizationFile(p),path.join(sessionsDir,`${p.id}-round-${p.current_round}.json`),checkpointFile(p.id,p.current_round,participantGeneration(p),p.protocol_version===PILOT_PROTOCOL)].sort().map(file=>({file:path.relative(dataDir,file),sha256:fileHash(file)}));
+    return [...walk(collectionDir(sessionsDir,p.id,sessionId)),protocolFile(p),finalizationFile(p),path.join(sessionsDir,`${p.id}-round-${p.current_round}.json`),checkpointFile(p.id,p.current_round,participantGeneration(p),isCurrentProtocol(p))].sort().map(file=>({file:path.relative(dataDir,file),sha256:fileHash(file)}));
   };
   const assertSourceFiles = files => { for(const entry of files) {const file=path.join(dataDir,entry.file);if(!fs.existsSync(file) || fileHash(file)!==entry.sha256)conflict('Archived source evidence changed; manual recovery required.');} };
   const publishAdvance = (file,journal,state) => {
@@ -943,7 +990,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
     return {participantId:p.id,experimentId:p.experiment_id,generation:participantGeneration(p),condition:p.condition,activeRound:Number(p.current_round),status:p.status,visits:records(/^visit-\d+\.json$/),finalizations:records(/^finalization-\d+-\d+\.json$/),advances:records(/^advance-\d+-\d+\.json$/),checkpoints};
   };
   const repeatCapability = p => {
-    if(p.protocol_version!==PILOT_PROTOCOL)return {};
+    if(!isCurrentProtocol(p))return {};
     const journal=readFinalization(finalizationFile(p));
     return {repeatRoundsVersion:1,canStartNextRound:p.status==='completed' && journal?.committed===true && journal.payload.evidence?.bindingVersion===1,sessionId:protocolState(p).sessionId??null,finalizationReceipt:journal?.committed?journal.payload.response:null,finalizationReceiptDigest:journal?.committed?journal.sha256:null};
   };
@@ -954,6 +1001,10 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       recoverFinalizations(state);
       recoverAdvances(state);
       const route = `${method} ${pathname}`;
+      if (route === 'GET /device' || route === 'PATCH /device') {
+        requireAdmin(headers,state);
+        return {status:200,body:{device:method==='PATCH'?patchDevice(dataDir,body):readDevice(dataDir)}};
+      }
 
       if (route === 'POST /auth') {
         if (!pinsMatch(body.pin, state.settings.adminPin)) {
@@ -966,7 +1017,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const keys=['id','experimentId','generation','condition','fromRound','fromSessionId','requestId','finalizationReceiptDigest'];
         if(!body || Object.keys(body).some(k=>!keys.includes(k)) || keys.some(k=>body[k]===undefined))conflict('Full immutable source scope and receipt digest required.');
         const p=state.participants.find(p=>p.id===normalizeId(body.id));
-        if(!p || p.protocol_version!==PILOT_PROTOCOL || body.id!==p.id || body.experimentId!==p.experiment_id || body.generation!==participantGeneration(p) || body.condition!==p.condition || !Number.isSafeInteger(body.fromRound) || body.fromRound<1 || typeof body.fromSessionId!=='string' || !body.fromSessionId || safeToken(body.fromSessionId)!==body.fromSessionId || typeof body.requestId!=='string' || !body.requestId || body.requestId.length>120 || safeToken(body.requestId)!==body.requestId)conflict('Invalid repeat-round source scope.');
+        if(!p || !isCurrentProtocol(p) || body.id!==p.id || body.experimentId!==p.experiment_id || body.generation!==participantGeneration(p) || body.condition!==p.condition || !Number.isSafeInteger(body.fromRound) || body.fromRound<1 || typeof body.fromSessionId!=='string' || !body.fromSessionId || safeToken(body.fromSessionId)!==body.fromSessionId || typeof body.requestId!=='string' || !body.requestId || body.requestId.length>120 || safeToken(body.requestId)!==body.requestId)conflict('Invalid repeat-round source scope.');
         const file=advanceFile(p,body.fromRound),previous=readAdvance(file);
         if(previous){const {requestId:a,...expected}=previous.payload.request,{requestId:b,...incoming}=body;if(canonicalPractice(expected)!==canonicalPractice(incoming))conflict('Advance retry source conflict.');return {status:200,body:previous.payload.response};}
         const experiment=findExperiment(state,p.experiment_id);
@@ -981,10 +1032,10 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const cp=readJson(checkpointSource);
         if(!cp || cp.sessionId!==body.fromSessionId || cp.generation!==participantGeneration(p) || Number(cp.round)!==body.fromRound || cp.condition!==p.condition || !Array.isArray(cp.trials) || canonicalPractice(cp.trials.map(t=>t.id).sort())!==canonicalPractice(source.payload.request.sampleIds))conflict('Source checkpoint scope or lineage changed.');
         const round=body.fromRound+1;if(!Number.isSafeInteger(round))conflict('Round identity exhausted.');
-        const sessionId=crypto.randomUUID(),after={...p,status:'in_progress',current_round:String(round)};
+        const sessionId=crypto.randomUUID(),after={...p,status:'in_progress',current_round:String(round),...(isClassroom(p)?{official_sequence:JSON.stringify(balancedClassroomSequence(p.classroom.counts.measuredGameTrials))}:{})};
         if(fs.existsSync(protocolFile(after)) || fs.existsSync(checkpointFile(p.id,round,participantGeneration(p),true)) || fs.existsSync(collectionDir(sessionsDir,p.id,sessionId)))conflict('Target scope already exists.');
-        const visit={generation:participantGeneration(p),visit:round,condition:p.condition,sessionId,survey:null,lock:null,practice:null};
-        const checkpoint={participantId:p.id,generation:participantGeneration(p),round,condition:p.condition,sessionId,stage:'capture',unlockedThrough:'capture',trials:[],pendingReplacements:[],modelRevisionId:null,openCapture:null,trainingRun:null,updatedAt:Date.now()};
+        const visit={generation:participantGeneration(p),visit:round,condition:p.condition,sessionId,survey:null,lock:null,practice:null,...(isClassroom(p)?{classroom:p.classroom,practiceSequence:balancedClassroomSequence(6),practice:{status:'not_required',attemptId:crypto.randomUUID(),sessionId,generation:participantGeneration(p),round,condition:p.condition,policy:'same-condition-repeat'}}:{})};
+        const checkpoint={...classroomEvidence(p),participantId:p.id,generation:participantGeneration(p),round,condition:p.condition,sessionId,stage:'capture',unlockedThrough:'capture',trials:[],pendingReplacements:[],modelRevisionId:null,openCapture:null,trainingRun:null,updatedAt:Date.now()};
         const response={repeatRoundsVersion:1,participantId:p.id,experimentId:p.experiment_id,generation:participantGeneration(p),condition:p.condition,fromRound:body.fromRound,fromSessionId:body.fromSessionId,round,sessionId,status:'in_progress',requestId:body.requestId};
         const journal=writeAdvance(file,{request:{...body},before:{...p},after,visit,checkpoint,sourceFiles:sourceFiles(p,body.fromSessionId),createdAt:nowIso(),response});
         roundAdvanceFault('after-intent');publishAdvance(file,journal,state);return {status:200,body:response};
@@ -999,11 +1050,20 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         if (experiment.status !== 'active') {
           throw Object.assign(new Error('This session is not open.'), { status: 403 });
         }
+        if(isClassroom(participant)){
+          let visit=readJson(protocolFile(participant));
+          if(!visit){
+            if(participant.status!=='assigned')conflict('Missing classroom visit with evidence; manual recovery required.');
+            const sessionId=crypto.randomUUID();visit={generation:participantGeneration(participant),visit:1,condition:participant.condition,sessionId,survey:null,lock:null,classroom:participant.classroom,practiceSequence:balancedClassroomSequence(6),practice:{status:'required',attemptId:crypto.randomUUID(),sessionId,generation:participantGeneration(participant),round:1,condition:participant.condition}};
+            writeJsonAtomic(protocolFile(participant),visit);
+          }
+          if(canonicalPractice(visit.classroom)!==canonicalPractice(participant.classroom))conflict('Visit classroom snapshot mismatch.');
+        }
         const frozen = isPilot(participant) ? JSON.parse(participant.frozen_settings) : experiment;
         recoverPracticeDecision(participant);
         const bounds = sampleBounds(frozen);
         const game = gameLimits(frozen);
-        const protocol = isPilot(participant) ? { protocolVersion: participant.protocol_version, conditionOrder: conditionOrder(participant), visit: Number(participant.current_round), officialSequence: JSON.parse(participant.official_sequence), groupCode: participant.group_code || null, memberCode: participant.member_code || null, protocolState: readJson(protocolFile(participant)) ? protocolState(participant) : null } : { protocolVersion: 'legacy-fixed-v1' };
+        const protocol = isPilot(participant) ? { protocolVersion: participant.protocol_version, conditionOrder: conditionOrder(participant), visit: Number(participant.current_round), officialSequence: JSON.parse(participant.official_sequence), groupCode: participant.group_code || null, memberCode: participant.member_code || null, protocolState: readJson(protocolFile(participant)) ? protocolState(participant) : null, ...(isClassroom(participant)?{classroom:participant.classroom,sessionId:protocolState(participant).sessionId,practiceSequence:protocolState(participant).practiceSequence}:{}) } : { protocolVersion: 'legacy-fixed-v1' };
         if (participant.status === 'completed') {
           return {
             status: 200,
@@ -1060,6 +1120,21 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         };
       }
 
+      if(route==='POST /protocol/practice/decision'){
+        requireAdmin(headers,state);
+        if(!body||Object.keys(body).some(k=>!['id','sessionId','generation','round','condition','action','reason'].includes(k))||!['skip','require'].includes(body.action)||typeof body.reason!=='string'||!body.reason.trim()||body.reason.length>1000)throw Object.assign(new Error('Typed skip/require action and explicit reason required.'),{status:400});
+        const p=state.participants.find(p=>p.id===body.id);if(!isClassroom(p))conflict('Classroom participant required.');
+        assertScope(body,p);const v=protocolState(p);assertBeforeMeasured(p,body.sessionId);
+        const history=readCriticalArchive(path.join(collectionDir(sessionsDir,p.id,body.sessionId),'practice'),'Practice');
+        const status=body.action==='skip'?'skipped':'required';
+        if(v.practice?.status===status&&v.practice?.reason===body.reason)return {status:200,body:v};
+        if(history.some(({record})=>record.kind!=='rest')||['in_progress','completed'].includes(v.practice?.status))conflict('Practice progress/decision cannot be erased.');
+        if(v.practice?.decisionAction)conflict('Existing researcher decision is immutable.');
+        const decision={action:body.action,reason:body.reason,at:Date.now(),authorizedBy:'researcher-pin'};
+        v.practice={...v.practice,status,reason:body.reason,decisionAction:body.action,at:decision.at,decisions:[...(v.practice.decisions??[]),decision]};
+        writeJsonAtomic(protocolFile(p),v);return {status:200,body:v};
+      }
+
       if (route === 'POST /protocol/practice/skip') {
         requireAdmin(headers,state);
         const participant=state.participants.find(p=>p.id===normalizeId(body.id));
@@ -1086,7 +1161,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const current = protocolState(participant);
         if (route.endsWith('/survey')) {
           requireAdmin(headers,state);
-          if(participant.protocol_version===PILOT_PROTOCOL) conflict('External Pre/Post surveys are not verified by the v2 app.');
+          if(isCurrentProtocol(participant)) conflict('External Pre/Post surveys are not verified by the v2 app.');
           if (current.lock) conflict('Dataset already locked.');
           if (body.confirmed !== true) conflict('Researcher confirmation of external collection survey required.');
           const samples=retainedSamples(participant,body.sessionId);
@@ -1094,10 +1169,10 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           current.survey = { confirmedAt: nowIso(), sessionId: body.sessionId, sampleIds: samples.map(s=>s.sampleId).sort(), method: 'researcher-confirmed-external-form' };
         } else {
           assertPracticeDecision(participant,body.sessionId);
-          if (participant.protocol_version!==PILOT_PROTOCOL && (!current.survey || current.survey.sessionId!==body.sessionId)) conflict('Collection survey must be confirmed before Train.');
+          if (!isCurrentProtocol(participant) && (!current.survey || current.survey.sessionId!==body.sessionId)) conflict('Collection survey must be confirmed before Train.');
           const samples=assertDataset(participant,body.sessionId,body.sampleIds);
           const ids=samples.map(s=>s.sampleId).sort();
-          if (participant.protocol_version!==PILOT_PROTOCOL && JSON.stringify(ids)!==JSON.stringify(current.survey.sampleIds)) conflict('Dataset changed after survey. Confirm the collection survey again.');
+          if (!isCurrentProtocol(participant) && JSON.stringify(ids)!==JSON.stringify(current.survey.sampleIds)) conflict('Dataset changed after survey. Confirm the collection survey again.');
           if (!body.revisionId || safeToken(body.revisionId)!==body.revisionId) conflict('Valid model revision ID required.');
           const lock={ sessionId: body.sessionId, revisionId: body.revisionId, sampleIds: ids, settings: samples[0].settings };
           if(current.lock && canonicalPractice({...current.lock,lockedAt:undefined})!==canonicalPractice({...lock,lockedAt:undefined})) conflict('Official dataset/model already locked.');
@@ -1110,12 +1185,20 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       if (route === 'POST /practice') {
         const participant = state.participants.find(entry => entry.id === normalizeId(body.id));
         if (!participant) throw Object.assign(new Error('That ID was not recognized.'), { status: 404 });
-        if(participant.protocol_version===PILOT_PROTOCOL) assertScope(body.record,participant);
+        if(isCurrentProtocol(participant) || isClassroom(participant)) assertScope(body.record,participant);
+        if(isClassroom(participant)){
+          const visit=protocolState(participant),r=body.record;
+          if(r?.attemptId!==visit.practice?.attemptId)conflict('Practice attempt was not issued by this joined round.');
+          if(r.kind!=='rest'&&!['required','in_progress','completed'].includes(visit.practice.status))conflict('Gesture practice is not admitted for this round.');
+          if(visit.lock)conflict('Official dataset is locked; Practice cannot change.');
+        }
         const directory = path.join(collectionDir(sessionsDir, participant.id, body.record?.sessionId), 'practice');
-        const previous = readJsonFiles(directory).find(entry => entry.id === body.record?.id);
-        const record = { ...sanitizePracticeRecord(body.record, participant, readJsonFiles(directory)), isTestParticipant: isTestParticipant(participant),
-          ...(participant.protocol_version===PILOT_PROTOCOL && body.record?.kind==='completed'
+        const archived = (isClassroom(participant) ? readJsonFilesStrict : readJsonFiles)(directory);
+        const previous = archived.find(entry => entry.id === body.record?.id);
+        const record = { ...sanitizePracticeRecord(body.record, participant, archived,{practiceSequence:isClassroom(participant)?protocolState(participant).practiceSequence:undefined}), isTestParticipant: isTestParticipant(participant),
+          ...((isCurrentProtocol(participant) || isClassroom(participant)) && body.record?.kind==='completed'
             ? {practiceDecisionAt:previous?.practiceDecisionAt ?? protocolState(participant).practice?.at ?? Date.now()} : {}) };
+        if(isClassroom(participant)&&protocolState(participant).practice.status==='completed'&&!previous&&record.kind!=='rest')conflict('Completed Practice archive is immutable.');
         // Compare legacy archives with the authoritative label without rewriting them.
         if (previous && canonicalPractice({ ...withPracticeTiming(previous), isTestParticipant: isTestParticipant(participant) }) !== canonicalPractice(record)) throw Object.assign(new Error('Practice record is immutable.'), { status: 409 });
         if(participant.protocol_version===PILOT_PROTOCOL && record.kind==='completed') {
@@ -1132,6 +1215,12 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           if(!previous) writeJsonAtomic(path.join(directory, `${record.id}.json`),record);
           writeJsonAtomic(protocolFile(participant),current);
         } else if (!previous) writeJsonAtomic(path.join(directory, `${record.id}.json`), record);
+        if(isClassroom(participant)&&record.kind==='completed')recoverPracticeDecision(participant);
+        if(isClassroom(participant)&&record.kind!=='rest'&&record.kind!=='completed'){
+          const visit=protocolState(participant);
+          if(visit.practice.status==='completed'&&!previous)conflict('Completed Practice archive is immutable.');
+          if(visit.practice.status==='required'){visit.practice={...visit.practice,status:'in_progress'};writeJsonAtomic(protocolFile(participant),visit);}
+        }
         return { status: 200, body: { ok: true, id: record.id } };
       }
 
@@ -1140,7 +1229,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const participant = state.participants.find(entry => entry.id === practiceRead[1]);
         if (!participant) throw Object.assign(new Error('That ID was not recognized.'), { status: 404 });
         const root = path.join(participantRoot(participant.id), 'collection');
-        const records = fs.existsSync(root) ? fs.readdirSync(root).flatMap(name => readJsonFiles(path.join(root, name, 'practice')))
+        const records = fs.existsSync(root) ? fs.readdirSync(root).flatMap(name => (isClassroom(participant) ? readJsonFilesStrict : readJsonFiles)(path.join(root, name, 'practice')))
           .filter(record => record.participantId === participant.id && record.generation === participantGeneration(participant)) : [];
         return { status: 200, body: { records } };
       }
@@ -1149,7 +1238,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const id = normalizeId(body.id);
         const participant = state.participants.find((entry) => entry.id === id);
         if (!participant) throw Object.assign(new Error('That ID was not recognized.'), { status: 404 });
-        if(participant.protocol_version===PILOT_PROTOCOL && (Number(participant.current_round)>1 || body.round!==undefined || body.sessionId!==undefined)) assertScope(body,participant);
+        if(isCurrentProtocol(participant) && (Number(participant.current_round)>1 || body.round!==undefined || body.sessionId!==undefined)) assertScope(body,participant);
         if (!sameGeneration(body, participant)) return { status: 200, body: { ok: true } };
         if (body.active) {
           writeJsonAtomic(alertFile(participant.id), {
@@ -1208,7 +1297,8 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           const request=journal.payload.request;
           for(const item of items) {
             const record=item?.record,context=record?.context;
-            if(item?.kind!=='context' || !record || Object.keys(record).some(key=>!['participantId','sessionId','generation','round','condition','context'].includes(key))
+            if(item?.kind!=='context' || !record || Object.keys(record).some(key=>!['participantId','sessionId','generation','round','condition','context',...(isClassroom(participant)?['classroom','purpose','protocolVersion']:[])].includes(key))
+              || isClassroom(participant)&&(record.purpose!=='measured'||canonicalPractice(record.classroom)!==canonicalPractice(participant.classroom)||record.protocolVersion!==undefined&&record.protocolVersion!==CLASSROOM_PROTOCOL)
               || record.participantId!==undefined && record.participantId!==participant.id
               || record.sessionId!==request.sessionId || record.generation!==request.generation || record.round!==request.round || record.condition!==request.condition
               || context?.scope?.participantId!==participant.id || context.scope.sessionId!==request.sessionId || context.scope.condition!==request.condition)
@@ -1217,7 +1307,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
             const hash=crypto.createHash('sha256').update(context.contextId).digest('hex');
             const directory=path.join(collectionDir(sessionsDir,participant.id,record.sessionId),'contexts');
             const previous=readJson(path.join(directory,`${hash}.json`)),raw=readJson(path.join(directory,`${hash}.context.json`));
-            const expected={generation:record.generation,round:record.round,condition:record.condition,context};
+            const expected={...classroomEvidence(participant),generation:record.generation,round:record.round,condition:record.condition,context};
             if(archivedExact){
               const sealed=advance.payload.sourceFiles;
               const archivedPaths=[path.join(directory,`${hash}.json`),path.join(directory,`${hash}.context.json`)];
@@ -1252,7 +1342,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         };
         // Match the persisted, sanitized sample fields, not request-only metadata.
         const canonicalSample = (record, archived = false) => canonicalPractice({
-          sampleId: record.sampleId, centerDurationMs: record.centerDurationMs, attemptId: record.attemptId,
+          ...classroomEvidence(participant),sampleId: record.sampleId, centerDurationMs: record.centerDurationMs, attemptId: record.attemptId,
           generation: Number(record.generation), sessionId: record.sessionId, participantId: record.participantId ?? participant.id,
           experimentId: record.experimentId ?? participant.experiment_id, condition: record.condition, round: Number(record.round),
           phase: String(record.phase || ''), gestureId: String(record.gestureId || ''), gestureLabel: String(record.gestureLabel || ''),
@@ -1267,6 +1357,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         // Never claim a complete acknowledgement for silently skipped legacy items.
         for (const item of items) {
           const record=item?.record;
+          if(isClassroom(participant)&&(record?.purpose!=='measured'||canonicalPractice(record.classroom)!==canonicalPractice(participant.classroom)))conflict('Measured purpose and frozen classroom snapshot required.');
           if(!record || !['meta','sample','event','training','run','checkpoint','context'].includes(item.kind)) conflict('Unsupported collection item; nothing was acknowledged.');
           if(!sameGeneration(record,participant)) conflict('Inactive generation; nothing was acknowledged.');
           if(!record.sessionId || safeToken(record.sessionId)!==record.sessionId) conflict('Invalid session scope; nothing was acknowledged.');
@@ -1304,7 +1395,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
               if(context.scope.participantId!==participant.id || context.scope.sessionId!==record.sessionId || context.scope.condition!==participant.condition || (context.scope.source!=='live' && !isTestParticipant(participant))) conflict('Context participant/source/visit scope mismatch.');
               const key=`${record.sessionId}:${context.contextId}`;
               const previous=readJson(path.join(dir,'contexts',`${crypto.createHash('sha256').update(context.contextId).digest('hex')}.json`));
-              const stored={generation:participantGeneration(participant),round:Number(participant.current_round),condition:participant.condition,context};
+              const stored={...classroomEvidence(participant),generation:participantGeneration(participant),round:Number(participant.current_round),condition:participant.condition,context};
               if(previous && canonicalPractice(previous)!==canonicalPractice(stored) || pendingContexts.has(key) && canonicalPractice(pendingContexts.get(key))!==canonicalPractice(stored)) conflict('Context record is immutable.');
               pendingContexts.set(key,stored);
               const sample=context.sampleId && readJson(path.join(dir,'samples',`${safeToken(context.sampleId)}.json`));
@@ -1377,7 +1468,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
             let context; try { context=validateContextRecord(record.context); } catch(error) { throw Object.assign(error,{status:400}); }
             if(context.scope.participantId!==participant.id || context.scope.sessionId!==record.sessionId || context.scope.condition!==participant.condition) conflict('Context participant/session scope mismatch.');
             const filePath=path.join(collectionDir(sessionsDir,participant.id,record.sessionId),'contexts',`${crypto.createHash('sha256').update(context.contextId).digest('hex')}.json`);
-            const stored={generation:participantGeneration(participant),round:Number(participant.current_round),condition:participant.condition,context};
+            const stored={...classroomEvidence(participant),generation:participantGeneration(participant),round:Number(participant.current_round),condition:participant.condition,context};
             const previous=readJson(filePath);
             if(previous && canonicalPractice(previous)!==canonicalPractice(stored)) conflict('Context record is immutable.');
             if(!previous) writeJsonAtomic(filePath,stored);
@@ -1391,8 +1482,8 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
             if (!sessionId) continue;
             if (!isPilot(participant)) validateTrialCalibration(record.trials, participant); // Pilot batch was fully checked before any writes.
             const trials = (Array.isArray(record.trials) ? record.trials : []).slice(0, 200).map(sanitizeTrial).filter(Boolean);
-            writeJsonAtomic(checkpointFile(participant.id, participant.current_round, participantGeneration(participant), participant.protocol_version===PILOT_PROTOCOL), {
-              sessionId,
+            writeJsonAtomic(checkpointFile(participant.id, participant.current_round, participantGeneration(participant), isCurrentProtocol(participant)), {
+              ...classroomEvidence(participant),sessionId,
               condition: participant.condition,
               generation: participantGeneration(participant),
               round: finiteNumber(record.round, Number(participant.current_round) || 1),
@@ -1443,7 +1534,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
             if (fs.existsSync(filePath)) continue;
             const points = sanitizePoints(record.points);
             writeJsonAtomic(filePath, {
-              sampleId,
+              ...classroomEvidence(participant),sampleId,
               ...(record.centerDurationMs !== undefined ? { centerDurationMs: record.centerDurationMs } : {}),
               ...(record.attemptId ? { attemptId: record.attemptId } : {}),
               generation: participantGeneration(participant),
@@ -1476,7 +1567,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
             const filePath = path.join(collectionDir(sessionsDir, participant.id, sessionId), 'events', `${eventId}.json`);
             if (fs.existsSync(filePath)) continue;
             writeJsonAtomic(filePath, {
-              eventId,
+              ...classroomEvidence(participant),eventId,
               generation: participantGeneration(participant),
               sessionId,
               participantId: participant.id,
@@ -1532,7 +1623,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         if(isPilot(participant)) {
           const frozen=JSON.parse(participant.frozen_settings);
           if(body.participantId!==undefined && body.participantId!==participant.id) conflict('Participant scope mismatch.');
-          const round=participant.protocol_version===PILOT_PROTOCOL ? Number(body.round) : integerInRange(body.round,1,Number(frozen.repetitions),'Round');
+          const round=isCurrentProtocol(participant) ? Number(body.round) : integerInRange(body.round,1,Number(frozen.repetitions),'Round');
           if(!Number.isSafeInteger(round) || round<1) conflict('Invalid round.');
           const file=finalizationFile(participant,round), prior=readFinalization(file);
           const request=finalizationRequest(body);
@@ -1546,7 +1637,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           validateTrialCalibration(trials,participant);
           const completedAt=nowIso(),savedByGesture={};
           for(const trial of trials) {const label=String(trial.gestureName||trial.gestureId||'unknown');savedByGesture[label]=(savedByGesture[label]||0)+1;}
-          const finished=participant.protocol_version===PILOT_PROTOCOL || round>=Number(frozen.repetitions);
+          const finished=isCurrentProtocol(participant) || round>=Number(frozen.repetitions);
           const after={...participant,status:finished?'completed':'in_progress',current_round:String(finished?round:round+1)};
           if(!finished)after.condition=conditionOrder(participant)[round];
           const visitBefore=readJson(protocolFile(participant));
@@ -1627,6 +1718,11 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       }
 
       if (route === 'POST /experiments') {
+        if(body.protocolVersion===CLASSROOM_PROTOCOL){
+          const experiment=createClassroomExperiment(dataDir,body,state.experiments);
+          state.experiments.push(experiment);saveExperiments(state.experiments);
+          return {status:201,body:summarizeExperiment(experiment,state.participants)};
+        }
         const name = String(body.name ?? '').trim();
         if (!name) throw Object.assign(new Error('Name the experiment.'), { status: 400 });
         const protocolVersion = body.protocolVersion ?? PILOT_PROTOCOL;
@@ -1664,6 +1760,20 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       const experimentMatch = pathname.match(/^\/experiments\/([^/]+)$/);
       if (experimentMatch && method === 'PATCH') {
         const experiment = findExperiment(state, decodeURIComponent(experimentMatch[1]));
+        if(isClassroom(experiment)){
+          const configKeys=['protocolVersion','classroomId','classroomSessionId','assignedCondition','introductionUrl','capturesMin','capturesMax','capturesPerRound','obstacleCount','startingLives','repetitions','classroom'];
+          if(experiment.configurationLocked&&Object.keys(body).some(k=>configKeys.includes(k)))conflict('Classroom configuration is locked at ID issuance.');
+          if(Object.keys(body).some(k=>!['name','notes','status',...configKeys].includes(k)))conflict('Unknown classroom configuration field.');
+          if(Object.keys(body).some(k=>configKeys.includes(k))){
+            if(body.protocolVersion!==undefined&&body.protocolVersion!==CLASSROOM_PROTOCOL||body.classroom!==undefined)conflict('Cannot replace protocol/configuration identity.');
+            const replacement=createClassroomExperiment(dataDir,{...experiment.classroom,name:experiment.name,notes:experiment.notes,capturesMin:Number(experiment.captures_min),capturesMax:Number(experiment.captures_max),obstacleCount:Number(experiment.obstacle_count),startingLives:Number(experiment.starting_lives),...body},state.experiments);
+            Object.assign(experiment,{classroom:replacement.classroom,captures_min:replacement.captures_min,captures_max:replacement.captures_max,captures_per_round:replacement.captures_per_round,obstacle_count:replacement.obstacle_count,starting_lives:replacement.starting_lives});
+          }
+          if(body.name!==undefined){if(typeof body.name!=='string'||!body.name.trim())conflict('Name the experiment.');experiment.name=body.name.trim();}
+          if(body.notes!==undefined)experiment.notes=String(body.notes);
+          if(body.status!==undefined){if(!['active','closed'].includes(body.status))conflict('Invalid status.');experiment.status=body.status;}
+          saveExperiments(state.experiments);return {status:200,body:summarizeExperiment(experiment,state.participants)};
+        }
         if(isPilot(experiment)) {
           const current=sampleBounds(experiment);
           const min=Number(body.capturesMin ?? body.capturesPerRound ?? current.min);
@@ -1763,6 +1873,17 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
 
       if (route === 'POST /participants/generate') {
         const experiment = findExperiment(state, String(body.experimentId ?? ''));
+        if(isClassroom(experiment)){
+          if(body.assignment!==undefined&&body.assignment!==experiment.classroom.assignedCondition)conflict('Participants inherit classroom condition; balanced/individual assignment is forbidden.');
+          if(body.isTestParticipant!==undefined&&typeof body.isTestParticipant!=='boolean')conflict('Invalid test participant flag.');
+          const count=integerInRange(body.count,1,200,'ID count'),created=[];
+          experiment.configurationLocked=true;experiment.lockedAt??=nowIso();saveExperiments(state.experiments);
+          for(let i=0;i<count;i++){
+            const p={id:'P'+crypto.randomUUID().replaceAll('-','').toUpperCase(),experiment_id:experiment.id,protocol_version:CLASSROOM_PROTOCOL,condition_order:experiment.classroom.assignedCondition,frozen_settings:JSON.stringify(experiment),official_sequence:JSON.stringify(balancedClassroomSequence(experiment.classroom.counts.measuredGameTrials)),classroom:experiment.classroom,condition:experiment.classroom.assignedCondition,is_test_participant:String(body.isTestParticipant===true),generation:'1',status:'assigned',current_round:'1',created_at:nowIso()};
+            state.participants.push(p);created.push(presentParticipant(p,1));
+          }
+          saveParticipants(state.participants);return {status:201,body:{participants:created}};
+        }
         if (Object.hasOwn(body, 'isTestParticipant') && typeof body.isTestParticipant !== 'boolean') {
           throw Object.assign(new Error('isTestParticipant must be a boolean.'), { status: 400 });
         }
@@ -1845,6 +1966,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const id = normalizeId(decodeURIComponent(participantMatch[1]));
         const participant = state.participants.find((entry) => entry.id === id);
         if (!participant) throw Object.assign(new Error('Participant not found.'), { status: 404 });
+        if(isClassroom(participant))conflict('Classroom participant assignment is immutable.');
         if (participant.status !== 'assigned') {
           throw Object.assign(new Error('Reset this ID before changing its assignment.'), { status: 409 });
         }
@@ -2083,7 +2205,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           is_test_participant: isTestParticipant(mine.find(participant => participant.id === row.participant_id)),
         })));
         const contextRows=contexts.flatMap(envelope=>envelope.context.points.map((point,index)=>({participant_id:envelope.participantId,session_id:envelope.context.scope.sessionId,condition:envelope.condition,round:envelope.round,generation:envelope.generation,context_id:envelope.context.contextId,sample_id:envelope.context.sampleId,index,region:envelope.context.center && index>=envelope.context.center.startIndex && index<envelope.context.center.endIndexExclusive?'center':envelope.context.center && index>=envelope.context.center.endIndexExclusive?'post':'pre',time:point.time,raw:point.raw,consumption_id:point.consumptionId})));
-        const archive = zipStore([
+        const exportEntries = [
           {name:'round-history.json',data:JSON.stringify({schemaVersion:1,participants:mine.map(roundHistory)},null,2)},
           { name: 'protocol.json', data: JSON.stringify({schemaVersion:1,experiment,participants:mine.map(p=>({participantId:p.id,protocolVersion:p.protocol_version || 'legacy-fixed-v1',conditionOrder:isPilot(p)?conditionOrder(p):[p.condition],groupCode:p.group_code||null,memberCode:p.member_code||null,frozenSettings:p.frozen_settings?JSON.parse(p.frozen_settings):null,officialSequence:p.official_sequence?JSON.parse(p.official_sequence):null,visits:roundHistory(p).visits.map(v=>v.record),runs:readRuns(p.id)}))},null,2) },
           { name: 'context-dispositions.json', data: JSON.stringify({schemaVersion:1,records:contextDispositions},null,2) },
@@ -2101,7 +2223,16 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           { name: 'attempts.csv', data: labeledCsv(['run_id', 'participant_id', 'session_id', 'round', 'attempt_id', 'expected_gesture_id', 'expected_gesture_name', 'result', 'predicted_gesture_id', 'predicted_gesture_name'], attemptRows) },
           { name: 'waveforms.json', data: JSON.stringify({ sessions, samples }, null, 2) },
           { name: 'practice.json', data: JSON.stringify({ schemaVersion: 1, archivalOnly: true, records: practice }, null, 2) },
-        ]);
+        ];
+        const device=readDevice(dataDir),classParticipants=mine.filter(isClassroom);
+        const lineage={schemaVersion:1,participants:classParticipants.map(p=>({...presentParticipant(p,1),roundHistory:roundHistory(p)})),samples:samples.filter(s=>classParticipants.some(p=>p.id===s.participantId)),training:training.filter(s=>classParticipants.some(p=>p.id===s.participantId)),runs:runs.filter(s=>classParticipants.some(p=>p.id===s.participantId)),practice:practice.filter(s=>classParticipants.some(p=>p.id===s.participantId))};
+        exportEntries.push({name:'classroom-lineage.json',data:JSON.stringify(lineage,null,2)});
+        const manifest={schemaVersion:1,exportId:crypto.randomUUID(),exportedAt:nowIso(),device:{deviceId:device.deviceId,label:device.label},classrooms:isClassroom(experiment)?[{protocolVersion:CLASSROOM_PROTOCOL,experimentId:experiment.id,...experiment.classroom}]:[],participants:classParticipants.map(p=>{
+          const h=roundHistory(p),c=p.classroom;
+          return {participantId:p.id,deviceId:c.deviceId,classroomId:c.classroomId,classroomSessionId:c.classroomSessionId,assignedCondition:c.assignedCondition,configurationId:c.configurationId,configurationDigest:c.configurationDigest,setupFingerprint:c.setupFingerprint,rounds:h.visits.map(({record:v})=>({round:v.visit,generation:v.generation,sessionId:v.sessionId,condition:v.condition,classroom:v.classroom,practice:v.practice,practiceSequence:v.practiceSequence,lock:v.lock,completedAt:v.completedAt??null}))};
+        }),files:exportEntries.map(e=>({name:e.name,bytes:Buffer.byteLength(e.data),sha256:crypto.createHash('sha256').update(e.data).digest('hex')}))};
+        exportEntries.push({name:'classroom-export-manifest.json',data:JSON.stringify(manifest,null,2)});
+        const archive=zipStore(exportEntries);
         return {
           status: 200,
           headers: {

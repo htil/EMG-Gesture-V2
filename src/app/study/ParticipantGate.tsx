@@ -1,7 +1,8 @@
 import { retryCollectionSave, subscribeCollectionStatus, whenCollectionSaved, type CollectionStatus } from './collection';
 import { pendingRoundIntent, persistRoundSession } from './roundTransition';
+import { whenPracticeSaved } from './practiceArchive';
 import DismissibleNotice from './DismissibleNotice';
-import { isPilotProtocol } from './api';
+import { CLASSROOM_PROTOCOL, validateClassroomSession, decideGesturePractice, isPilotProtocol } from './api';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { Activity, ArrowRight } from 'lucide-react';
@@ -21,6 +22,18 @@ import {
 type JoinedSession = Awaited<ReturnType<typeof joinStudy>>;
 
 export function pickSession(joined: JoinedSession, existing: ClientSession | null): ClientSession {
+  const classroom = joined.protocolVersion === CLASSROOM_PROTOCOL;
+  if(classroom) {
+    const authoritative=joined.sessionId??joined.restored?.sessionId??joined.protocolState?.sessionId??undefined;
+    validateClassroomSession({...joined,sessionId:authoritative});
+    const state=joined.protocolState,p=state?.practice;
+    if((joined.restored && joined.restored.sessionId!==authoritative) || !state || state.sessionId!==authoritative
+      ||state.generation!==joined.generation||state.condition!==joined.condition||state.visit!==joined.round
+      ||!p||!p.attemptId||!['required','in_progress','completed','skipped','not_required'].includes(p.status)
+      ||p.sessionId!==authoritative||p.generation!==joined.generation||p.round!==joined.round||p.condition!==joined.condition) {
+      throw new Error('Classroom practice/authoritative restore scope mismatch. Rejoin required.');
+    }
+  }
   const condition = joined.condition === 'button' || joined.condition === 'threshold'
     ? joined.condition
     : joined.manualTrigger ? 'button' : 'threshold';
@@ -38,6 +51,7 @@ export function pickSession(joined: JoinedSession, existing: ClientSession | nul
     && existing.condition === condition
     && existing.round === joined.round
     && (existing.generation ?? 1) === generation
+    && (!classroom || existing.sessionId === joined.sessionId)
     && existing.status !== 'completed'
     ? existing
     : null;
@@ -46,6 +60,7 @@ export function pickSession(joined: JoinedSession, existing: ClientSession | nul
       && run.generation === generation && run.condition === condition)
     : joined.runs ?? [];
   const shared = {
+    classroom: joined.classroom ? structuredClone(joined.classroom) : undefined, practiceSequence: joined.practiceSequence ? [...joined.practiceSequence] : undefined,
     repeatRoundsVersion: joined.repeatRoundsVersion, canStartNextRound: joined.canStartNextRound,
     finalizationReceipt: joined.finalizationReceipt, finalizationReceiptDigest: joined.finalizationReceiptDigest,
     protocolVersion: joined.protocolVersion, conditionOrder: joined.conditionOrder, visit: joined.visit, officialSequence: joined.officialSequence, protocolState: joined.protocolState, groupCode: joined.groupCode, memberCode: joined.memberCode,
@@ -74,7 +89,7 @@ export function pickSession(joined: JoinedSession, existing: ClientSession | nul
       unlockedThrough: 'results', modelRevisionId: old?.modelRevisionId ?? null, trials: old?.trials ?? [],
       runs: old?.runs ?? joinedRuns, pendingReplacements: [], openCapture: null, trainingRun: null };
   }
-  const preferLocal = Boolean(local && !(isPilotProtocol(joined.protocolVersion) && restored) && (!restored || (local.updatedAt ?? 0) >= (restored.updatedAt ?? 0)));
+  const preferLocal = Boolean(!classroom && local && !(isPilotProtocol(joined.protocolVersion) && restored) && (!restored || (local.updatedAt ?? 0) >= (restored.updatedAt ?? 0)));
   if (preferLocal && local) {
     return {
       ...shared,
@@ -107,7 +122,7 @@ export function pickSession(joined: JoinedSession, existing: ClientSession | nul
   }
   return {
     ...shared,
-    sessionId: `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    sessionId: classroom ? (joined.sessionId ?? joined.restored?.sessionId ?? joined.protocolState?.sessionId)! : `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     updatedAt: Date.now(),
     modelRevisionId: null,
     stage: 'capture',
@@ -123,6 +138,9 @@ export function pickSession(joined: JoinedSession, existing: ClientSession | nul
 export default function ParticipantGate() {
   const navigate = useNavigate();
   const [participantId, setParticipantId] = useState('');
+  const [practiceChoice,setPracticeChoice]=useState<'configured'|'skip'|'require'>('configured');
+  const [researcherPin,setResearcherPin]=useState('');
+  const [decisionReason,setDecisionReason]=useState('');
   const [error, setError] = useState('');
   const [finished, setFinished] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'saving' | 'checking'>('idle');
@@ -162,6 +180,7 @@ export default function ParticipantGate() {
         if (status.error) owner.abort(new Error(status.error));
       });
       timer = window.setTimeout(() => owner.abort(new Error('Earlier recordings are still waiting for a save acknowledgement. Entry has not continued. Retry saving; keep this browser storage and the original record folder.')), 10000);
+      await whenPracticeSaved(owner.signal);
       await whenCollectionSaved(owner.signal);
       window.clearTimeout(timer);
       unsubscribe();
@@ -175,13 +194,25 @@ export default function ParticipantGate() {
         navigate('/session');
         return;
       }
-      const joined = await joinStudy(id);
+      let joined = await joinStudy(id);
       if (operation.current !== owner || owner.signal.aborted) return;
       if (joined.status === 'completed' && joined.repeatRoundsVersion !== 1) {
         setFinished(true);
         return;
       }
-      const session = pickSession(joined, loadClientSession());
+      let session = pickSession(joined, loadClientSession());
+      if(practiceChoice!=='configured') {
+        if(session.protocolVersion!==CLASSROOM_PROTOCOL) throw new Error('Entry practice decisions apply only to classroom protocol IDs.');
+        await decideGesturePractice(session,researcherPin,practiceChoice,decisionReason);
+        joined=await joinStudy(id);
+        if(operation.current!==owner||owner.signal.aborted) return;
+        const verified=pickSession(joined,null);
+        if(verified.sessionId!==session.sessionId||verified.generation!==session.generation||verified.round!==session.round||verified.condition!==session.condition) throw new Error('Practice decision read-back scope changed. Rejoin required.');
+        const status=verified.protocolState?.practice?.status;
+        if(practiceChoice==='skip'&&status!=='skipped'&&status!=='completed') throw new Error('Researcher skip was not confirmed by the server.');
+        if(practiceChoice==='require'&&!['required','in_progress','completed'].includes(status??'')) throw new Error('Researcher practice requirement was not confirmed by the server.');
+        session=verified;setResearcherPin('');setDecisionReason('');
+      }
       if (session.repeatRoundsVersion === 1) persistRoundSession(session);
       else saveClientSession(session);
       navigate('/session');
@@ -231,6 +262,18 @@ export default function ParticipantGate() {
             className="mt-3 w-full rounded-2xl border border-white/10 bg-black/30 px-4 py-4 font-mono text-2xl tracking-[0.18em] text-white outline-none placeholder:text-slate-700 focus:border-cyan-300/40"
             placeholder="••••••"
           />
+          <fieldset disabled={busy} className="mt-4 space-y-3">
+            <label className="block text-sm">Gesture practice
+              <select aria-label="Gesture practice choice" value={practiceChoice} onChange={event=>setPracticeChoice(event.target.value as typeof practiceChoice)} className="ml-2 rounded bg-slate-800 p-2">
+                <option value="configured">Follow configured practice policy</option><option value="skip">Researcher-authorized skip</option><option value="require">Researcher requires practice</option>
+              </select>
+            </label>
+            <p className="text-xs text-slate-400">Rest calibration is always required. Entry never resets existing practice progress.</p>
+            {practiceChoice!=='configured'&&<>
+              <input aria-label="Researcher PIN" type="password" autoComplete="off" value={researcherPin} onChange={event=>setResearcherPin(event.target.value)} className="rounded bg-slate-800 p-2" />
+              <input aria-label="Practice decision reason" value={decisionReason} onChange={event=>setDecisionReason(event.target.value)} className="rounded bg-slate-800 p-2" />
+            </>}
+          </fieldset>
           <DismissibleNotice message={error} summary="Participant access issue" resetKey={busy} className="mt-3" />
           {(saveStatus.pending > 0 || saveStatus.error || saveWaitError) && <section role="alert" aria-label="Earlier recordings are waiting to save" className="mt-3 rounded-xl border border-amber-300/40 bg-amber-300/10 p-4 text-sm text-amber-100">
             <p className="font-medium">Earlier recordings are blocking entry</p>

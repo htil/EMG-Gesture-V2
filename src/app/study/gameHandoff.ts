@@ -22,7 +22,27 @@ export interface GestureTestOutcome {
   predictedGestureName: string | null;
 }
 
+export interface GameRunOwner {
+  participantId: string;
+  experimentId: string;
+  sessionId: string;
+  generation: number;
+  round: number;
+  condition: 'button' | 'threshold';
+  modelRevisionId: string;
+  purpose: 'practice' | 'measured';
+  configurationDigest: string;
+  deviceId: string;
+  classroomId: string;
+  classroomSessionId: string;
+  practiceAttemptId?: string;
+}
+
 export interface GameRunHandoff {
+  protocolVersion?: string;
+  expectedTrialCount?: number;
+  trialSequence?: string[];
+  runOwner?: GameRunOwner;
   runId?: string;
   completionStatus?: 'complete' | 'incomplete';
   invalidationReason?: string | null;

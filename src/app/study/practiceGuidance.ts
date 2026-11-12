@@ -2,6 +2,7 @@ import type { PracticeGuideStep } from './PracticeGuide';
 
 export interface GuidanceState {
   brief?: boolean;
+  classroom?: boolean;
   stage: string; condition: 'button' | 'threshold'; streaming: boolean; calibrated: boolean;
   introduced: boolean; firstSampleExplained: boolean; sampleCount: number; selectedFull: boolean;
   roundComplete: boolean; gestureName: string; nextGesture: string; relax: boolean; manual: boolean;
@@ -23,6 +24,7 @@ export function practiceGuidance(s: GuidanceState): PracticeGuideStep | null {
     if (!s.introduced) return { ...step('capture-introduction', s.relax || s.manual ? 'You choose when to record' : 'Recording starts on its own', (s.relax ? `For ${s.gestureName}, keep your hand resting. Press Capture and keep resting until the timer finishes.` : s.manual ? `Press Capture. When you see Recording, make ${s.gestureName}. Keep doing it until the timer finishes.` : `Rest your hand. Then make ${s.gestureName}. The app will start recording automatically.`) + ' Nothing will record until you press Begin gesture practice.', 'signal'), action: { label: 'Begin gesture practice', onClick: s.introduce } };
     if (s.recording || s.countdown) return step('recording', s.countdown ? 'Prepare for the recording' : 'Recording your example', s.relax ? `For ${s.gestureName}, keep your hand resting until the timer finishes.` : s.countdown ? `Get ready to make ${s.gestureName}. Wait until you see Recording.` : `Keep doing ${s.gestureName} until the timer finishes.`);
     if (s.sampleCount && !s.firstSampleExplained) return { ...step('sample-saved', 'Your example is here', 'This card shows what you just recorded. Later, you can look at it or replace it.'), target: '[data-practice-sample]', action: { label: 'Continue practice', onClick: s.explainSample } };
+    if (s.classroom && s.roundComplete) return step('review', 'Check your examples', 'Press Review captures. You may correct an example if needed, then train your practice model.', 'review');
     if (s.roundComplete) return step('review', 'Check your examples', 'Press Review captures. You’ll look at an example and practise replacing it.', 'review');
     if (s.selectedFull) return step('select-gesture', `Choose ${s.nextGesture}`, `${s.gestureName} is complete. Choose ${s.nextGesture} from the Gesture menu.`, 'gesture');
     return step('capture', `Record ${s.gestureName}`, s.relax ? `For ${s.gestureName}, keep your hand resting. Press Capture and keep resting until the timer finishes.` : s.manual ? `Press Capture. When you see Recording, make ${s.gestureName}. Keep doing it until the timer finishes.` : `Rest your hand. Then make ${s.gestureName}. Recording starts on its own. Keep doing it until the timer finishes.`, s.manual ? 'capture' : 'signal');
@@ -31,9 +33,9 @@ export function practiceGuidance(s: GuidanceState): PracticeGuideStep | null {
     if (s.inspecting) return step('sample-open', 'Look at your recording', 'The line shows what was recorded. Close the graph when you are ready.');
     if (s.missing) return step('replace', 'Record a replacement', 'You deleted an example. Press Back to capture to record another one.', 'back-capture');
     if (s.training) return step('training', 'Learning from your examples', 'Please wait. The app is using your examples to learn your movements.');
-    if (!s.reviewed) return step('inspect', 'Look at one example', 'Press Graph on an example you kept.', 'inspect-sample');
+    if (!s.classroom && !s.reviewed) return step('inspect', 'Look at one example', 'Press Graph on an example you kept.', 'inspect-sample');
     if (s.brief) return step('begin-collection', 'Ready for collection', 'You can delete and replace an example if needed. When the examples are ready, press Begin collection. Training and the game follow your measured collection.', 'begin-collection');
-    if (!s.removed) return step('delete', 'Practise replacing an example', 'Delete one example. Then you’ll record another one in its place.', 'delete-sample');
+    if (!s.classroom && !s.removed) return step('delete', 'Practise replacing an example', 'Delete one example. Then you’ll record another one in its place.', 'delete-sample');
     if (!s.modelReady) return step('train', 'Teach the app your movements', 'Press Train model. The app will use the examples you kept to try recognising your movements.', 'train');
     return step('game-handoff', 'Try your examples in the game', 'Press Play to read how the game works. The game will not start yet.', 'play');
   }

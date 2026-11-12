@@ -1,3 +1,4 @@
+import {isClassroom,canonical,validateClassroomGame} from './classroom-protocol.mjs';
 import { restCalibration, sameCalibration } from '../src/app/study/frozenCalibration.mjs';
 import { PRACTICE_REST_MS, validatePracticePoints, withPracticeTiming } from '../src/app/study/practice.mjs';
 
@@ -8,7 +9,7 @@ const outcomeTimingFields = ['cueAt', 'latestSampleAt', 'recordingStartedAt', 'r
 const outcomeMetadataFields = ['trialIndex', 'sampleCount', ...outcomeTimingFields];
 const reject = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 
-export function sanitizePracticeRecord(input, participant, records = []) {
+export function sanitizePracticeRecord(input, participant, records = [], {practiceSequence} = {}) {
   if (!input || !token(input.id) || !token(input.attemptId) || !token(input.sessionId)) reject('Invalid practice identity.');
   if (input.participantId !== participant.id || input.experimentId !== participant.experiment_id
     || input.condition !== participant.condition || input.generation !== (Number(participant.generation) || 1)
@@ -26,11 +27,19 @@ export function sanitizePracticeRecord(input, participant, records = []) {
     createdAt: input.createdAt, settings: { segmentDurationMs: settings.segmentDurationMs, preTriggerWindowMs: settings.preTriggerWindowMs, countdownMs: settings.countdownMs, activityThreshold: settings.activityThreshold }, archivalOnly: true,
     points: [],
   };
-  if (input.flowVersion !== undefined && ![2, 3, 4].includes(input.flowVersion)) reject('Unsupported practice flow version.');
+  const classroomFlow=isClassroom(participant);
+  if(classroomFlow && (input.flowVersion!==5 || input.purpose!=='practice' || canonical(input.classroom)!==canonical(participant.classroom)))reject('Flow5 purpose and frozen classroom snapshot required.',409);
+  if(classroomFlow){
+    if(settings.segmentDurationMs!==2000 || settings.preTriggerWindowMs!==0)reject('Flow5 requires fixed two-second center settings.');
+    if(['rest','capture'].includes(input.kind)&&!input.calibration)reject('Flow5 requires saved rest calibration.');
+    Object.assign(output,{classroom:participant.classroom,purpose:'practice'});
+  }
+  if (input.flowVersion !== undefined && ![2, 3, 4,5].includes(input.flowVersion)) reject('Unsupported practice flow version.');
+  if(input.flowVersion===5&&!classroomFlow)reject('Flow5 requires classroom protocol.');
   const briefFlow = input.flowVersion === 4;
   if (briefFlow && !['between-subject-v1','between-subject-v2'].includes(participant.protocol_version)) reject('Brief Practice requires a between-subject session.');
-  const wristFlow = input.flowVersion === 3 || briefFlow;
-  const sharedFlow = [2, 3, 4].includes(input.flowVersion);
+  const wristFlow = input.flowVersion === 3 || briefFlow || classroomFlow;
+  const sharedFlow = [2, 3, 4,5].includes(input.flowVersion);
   const gestures = wristFlow ? ['wrist-up', 'wrist-down'] : ['pinch', 'squeeze', 'relax'];
   if (sharedFlow) output.flowVersion = input.flowVersion;
   const related = records.filter(record => record.attemptId === input.attemptId && record.sessionId === input.sessionId
@@ -81,8 +90,8 @@ export function sanitizePracticeRecord(input, participant, records = []) {
         detail: typeof input.detail === 'string' ? input.detail.slice(0, 1000) : '' });
     } else {
       if (wristFlow && !retained.every(validHalfOpenCenter)) reject('Training/game requires explicit two-second centers; historical windows cannot be reinterpreted.');
-      if (!sameIds(input.sampleIds, retained.map(record => record.id)) || retained.length !== (wristFlow ? 6 : 3)
-        || !gestures.every(id => retained.filter(record => record.gestureId === id).length === (wristFlow ? 3 : 1))) reject('Training/game needs all retained practice samples.');
+      if (!sameIds(input.sampleIds, retained.map(record => record.id)) || retained.length !== (classroomFlow ? 4 : wristFlow ? 6 : 3)
+        || !gestures.every(id => retained.filter(record => record.gestureId === id).length === (classroomFlow ? 2 : wristFlow ? 3 : 1))) reject('Training/game needs all retained practice samples.');
       output.sampleIds = [...input.sampleIds];
       if (input.kind === 'training') {
         if (!['success', 'failure'].includes(input.status) || input.classifier !== 'knn'
@@ -97,6 +106,11 @@ export function sanitizePracticeRecord(input, participant, records = []) {
             || (item.expectedGestureName === { 'wrist-up': 'Wrist up', 'wrist-down': 'Wrist down' }[item.expectedGestureId]
               && item.predictedGestureName === (item.predictedGestureId === null ? null : { 'wrist-up': 'Wrist up', 'wrist-down': 'Wrist down', unknown: 'Unknown' }[item.predictedGestureId]))))
           || new Set(input.outcomes.map(item => item.attemptId)).size !== input.outcomes.length) reject('Invalid practice game lineage or outcomes.');
+        if(classroomFlow){
+          if(input.modelRevisionId!==training.id||input.runKind!=='practice')reject('Practice model/run purpose mismatch.',409);
+          validateClassroomGame(input,participant,practiceSequence,'practice',training.id,input.attemptId);
+          for(const k of ['protocolVersion','expectedTrialCount','trialSequence','runId','runKind','completionStatus','modelRevisionId','runOwner','startedAt','endedAt','streamReady'])output[k]=input[k];
+        }
         Object.assign(output, { trainingId: input.trainingId, gameScore: input.gameScore, difficulty: input.difficulty.slice(0, 80),
           outcomes: input.outcomes.map(item => ({ attemptId: item.attemptId, expectedGestureId: item.expectedGestureId,
             expectedGestureName: item.expectedGestureName, result: item.result,
@@ -113,10 +127,10 @@ export function sanitizePracticeRecord(input, participant, records = []) {
     const removed = related.filter(record => record.kind === 'removed');
     const retained = related.filter(record => record.kind === 'capture' && !removed.some(item => item.referenceId === record.id));
     if (!Array.isArray(input.points) || input.points.length || !related.some(record => record.id === input.restId && record.kind === 'rest')
-      || (!briefFlow && (sharedFlow ? !removed.some(record => record.id === input.removedId) : removed.length !== 1 || removed[0].id !== input.removedId)) || retained.length !== (wristFlow ? 6 : 3)
-      || !gestures.every(id => retained.filter(record => record.gestureId === id).length === (wristFlow ? 3 : 1))
+      || (!briefFlow && !classroomFlow && (sharedFlow ? !removed.some(record => record.id === input.removedId) : removed.length !== 1 || removed[0].id !== input.removedId)) || retained.length !== (classroomFlow ? 4 : wristFlow ? 6 : 3)
+      || !gestures.every(id => retained.filter(record => record.gestureId === id).length === (classroomFlow ? 2 : wristFlow ? 3 : 1))
       || !Array.isArray(input.sampleIds) || input.sampleIds.length !== retained.length || new Set(input.sampleIds).size !== retained.length
-      || !retained.every(record => input.sampleIds.includes(record.id)) || !input.sampleIds.includes(input.reviewedId)) reject('Complete rest, all gesture examples, and guided review/removal/replacement before beginning collection.');
+      || !retained.every(record => input.sampleIds.includes(record.id)) || (!classroomFlow && !input.sampleIds.includes(input.reviewedId))) reject('Complete rest, all gesture examples, and guided review/removal/replacement before beginning collection.');
     if (briefFlow) {
       if (!retained.every(validHalfOpenCenter) || !related.some(record => record.kind === 'reviewed' && record.referenceId === input.reviewedId)) reject('Inspect the saved wrist examples before collection.');
     } else if (sharedFlow) {
@@ -124,10 +138,11 @@ export function sanitizePracticeRecord(input, participant, records = []) {
       const game = related.find(record => record.id === input.gameId && record.kind === 'game');
       if (!training || !sameIds(training.sampleIds, input.sampleIds) || !game || game.trainingId !== training.id
         || !sameIds(game.sampleIds, input.sampleIds) || !game.outcomes.some(item => item.result !== 'recording_failure')
-        || !related.some(record => record.kind === 'reviewed' && record.referenceId === input.reviewedId)) reject('Finish saved review, training and an actual scored game before collection.');
+        || (!classroomFlow && !related.some(record => record.kind === 'reviewed' && record.referenceId === input.reviewedId))) reject('Finish saved review, training and an actual scored game before collection.');
+      if(classroomFlow){validateClassroomGame(game,participant,practiceSequence,'practice',training.id,input.attemptId);if(game.completionStatus!=='complete')reject('Full six-trial Practice game required.');}
       Object.assign(output, { trainingId: training.id, gameId: game.id });
     }
-    Object.assign(output, { restId: input.restId, sampleIds: [...input.sampleIds], reviewedId: input.reviewedId,
+    Object.assign(output, { restId: input.restId, sampleIds: [...input.sampleIds], ...(input.reviewedId===undefined?{}:{reviewedId:input.reviewedId}),
       ...(input.removedId === undefined ? {} : { removedId: input.removedId }) });
   } else reject('Invalid practice record type.');
   if (input.kind === 'rest' || input.kind === 'capture') output.points = input.points.map(point => ({ time: point.time, value: point.value, ...(point.activityEnvelope === undefined ? {} : { activityEnvelope: point.activityEnvelope }) }));

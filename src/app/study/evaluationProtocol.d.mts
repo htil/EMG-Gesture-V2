@@ -1,3 +1,5 @@
+export function validateBalancedSequence(sequence: unknown, count: number): sequence is Array<'wrist-up' | 'wrist-down'>;
+export function createBalancedSequence(seed: string | number, count: number): Array<'wrist-up' | 'wrist-down'>;
 export const OFFICIAL_TRIAL_COUNT: 20;
 export const INFERENCE_WINDOW_MS: 2000;
 export const OFFICIAL_GESTURE_IDS: readonly ['wrist-up', 'wrist-down'];

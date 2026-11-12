@@ -8,9 +8,10 @@ import {
   DEFAULT_DIFFICULTY,
   submitGameRun,
   type GestureTestOutcome,
+  type GameRunOwner,
 } from './study/gameHandoff';
 import { recognitionResult } from './study/recognition';
-import { inferenceWindow, validateOfficialSequence } from './study/evaluationProtocol.mjs';
+import { inferenceWindow, validateOfficialSequence, validateBalancedSequence } from './study/evaluationProtocol.mjs';
 import type { Gesture } from './pipeline';
 import GameGuide from './GameGuide';
 import type { TutorialBeat } from '../../game/main.js';
@@ -270,6 +271,10 @@ export interface GameScreenProps {
   testControls?: boolean;
   practice?: boolean;
   officialSequence?: string[];
+  protocolVersion?: string;
+  expectedTrialCount?: number;
+  trialSequence?: string[];
+  runOwner?: GameRunOwner;
   runKind?: 'official' | 'replay' | 'practice';
   /** Caller attests ready model and active LIVE source, never Mock/file/paused. */
   streamReady?: boolean;
@@ -285,18 +290,19 @@ export interface GameScreenProps {
 }
 
 export default function GameScreen(props: GameScreenProps) {
-  const scope = props.tutorialPractice?.scopeKey ?? 'legacy';
+  const scope = props.runOwner ? JSON.stringify([props.runOwner.participantId, props.runOwner.experimentId, props.runOwner.sessionId, props.runOwner.generation, props.runOwner.round, props.runOwner.condition, props.runOwner.modelRevisionId, props.runOwner.purpose, props.runOwner.configurationDigest, props.runOwner.deviceId, props.runOwner.classroomId, props.runOwner.classroomSessionId, props.runOwner.practiceAttemptId]) : props.tutorialPractice?.scopeKey ?? 'legacy';
   return <GameCoordinator key={`${scope}:${props.runKind ?? 'practice'}`} {...props} />;
 }
 
 function GameCoordinator(props: GameScreenProps) {
+  const launchProtocolVersion = useRef(props.protocolVersion).current;
   const receipt = props.tutorialPractice;
   const hintKey = receipt ? `emg-game-tutorial:${receipt.scopeKey}` : null;
   const [completed, setCompleted] = useState(() => {
     try { return !!hintKey && globalThis.localStorage?.getItem(hintKey) === 'complete'; }
     catch { return false; }
   });
-  const needsTutorial = props.runKind === 'official' && receipt?.status === 'completed' && !completed;
+  const needsTutorial = launchProtocolVersion !== 'classroom-between-subject-v1' && props.runKind === 'official' && receipt?.status === 'completed' && !completed;
   const completeTutorial = () => {
     try { if (hintKey) globalThis.localStorage?.setItem(hintKey, 'complete'); } catch { /* UX hint only; never a receipt. */ }
     setCompleted(true);
@@ -308,7 +314,15 @@ function GameCoordinator(props: GameScreenProps) {
     : <GameRun key="measured" {...props} />;
 }
 
-function GameRun({
+function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComplete?: () => void; }) {
+  // Launch configuration is immutable; live source/recovery and callbacks remain reactive.
+  const launch = useRef({ protocolVersion: props.protocolVersion, expectedTrialCount: props.expectedTrialCount,
+    trialSequence: props.trialSequence ? [...props.trialSequence] : undefined,
+    officialSequence: props.officialSequence ? [...props.officialSequence] : undefined,
+    runOwner: props.runOwner ? { ...props.runOwner } : undefined,
+    runKind: props.runKind, obstacleCount: props.obstacleCount, startingLives: props.startingLives,
+    condition: props.condition, testControls: props.testControls });
+  const {
   onExit,
   exitLabel = 'Back to training',
   onSecondary,
@@ -324,15 +338,22 @@ function GameRun({
   startingLives = DEFAULT_STARTING_LIVES,
   testControls = true,
   practice = false,
-  officialSequence,
+  officialSequence, protocolVersion, expectedTrialCount, trialSequence, runOwner,
   runKind = 'practice',
   streamReady,
   sourceEpoch, recoveryReady, recoveryToken, subscribeSourceInterruptions, recoveryControls,
   onRunInvalidated,
   tutorial = false,
   onTutorialComplete,
-}: GameScreenProps & { tutorial?: boolean; onTutorialComplete?: () => void; }) {
-  const fixedProtocol = runKind === 'official' || runKind === 'replay';
+  } = { ...props, ...launch.current };
+  const classroom = protocolVersion === 'classroom-between-subject-v1';
+  const sequence = runKind === 'practice' ? trialSequence : officialSequence;
+  const plannedCount = classroom ? expectedTrialCount : 20;
+  const validSequence = classroom ? validateBalancedSequence(sequence, expectedTrialCount!) && (runKind !== 'practice' || expectedTrialCount === 6) : validateOfficialSequence(officialSequence);
+  const savedOfficialSequence = classroom
+    ? (validateBalancedSequence(officialSequence, expectedTrialCount!) ? officialSequence : undefined)
+    : (validateOfficialSequence(officialSequence) ? officialSequence : undefined);
+  const fixedProtocol = classroom || runKind === 'official' || runKind === 'replay';
   const [tutorialBeat, setTutorialBeat] = useState<TutorialBeat | null>(null);
   const [tutorialComplete, setTutorialComplete] = useState(false);
   // Presentation substeps share the existing intro hold: no new recording/run state.
@@ -344,7 +365,7 @@ function GameRun({
   const heldCalibrationRef = useRef<string | undefined>(undefined);
   const holdSourceRef = useRef<(reason: string) => void>(() => {});
   const readyToLaunch = launchedRef.current || (tutorial ? streamReady === true && !!predictWindow && !!actionGestures : !fixedProtocol || (streamReady === true && !!predictWindow && !!actionGestures
-    && validateOfficialSequence(officialSequence)
+    && validSequence
     && actionGestures.jump.id === 'wrist-up' && actionGestures.switchLane.id === 'wrist-down'));
   const streamReadyRef = useRef(streamReady);
   streamReadyRef.current = streamReady;
@@ -363,7 +384,7 @@ function GameRun({
     progress: 0,
     targetGestureName: 'Jump',
     trialIndex: 1,
-    trialCount: obstacleCount,
+    trialCount: classroom ? plannedCount : obstacleCount,
   });
   const [runnerScore, setRunnerScore] = useState(0);
   const [runnerStreak, setRunnerStreak] = useState(0);
@@ -441,10 +462,11 @@ function GameRun({
         gameModuleRef.current = game;
         unmountGame = game.mountGame(container, {
           runKind,
+          protocolVersion, expectedTrialCount, trialSequence,
           tutorial,
           preserveLives: tutorial,
           onTutorialHold: tutorial ? (beat) => { tutorialHeldRef.current = true; setTutorialBeat(beat); } : undefined,
-          officialSequence: fixedProtocol && validateOfficialSequence(officialSequence) ? officialSequence : undefined,
+          officialSequence: fixedProtocol && validSequence && runKind !== 'practice' ? savedOfficialSequence : undefined,
           jumpGestureId: actionGesturesRef.current?.jump.id,
           isStreamReady: () => !sourceHeldRef.current && !invalidatedRef.current && (!(fixedProtocol || tutorial) || streamReadyRef.current === true),
           getRecordingProgress: (encounterId, trialIndex) => {
@@ -648,15 +670,18 @@ function GameRun({
   const finishRun = (obstacleSuccess?: boolean) => {
     if (tutorial) return;
     if (submittedRef.current) return;
-    const complete = !invalidatedRef.current && (fixedProtocol ? outcomesRef.current.length === 20 : typeof obstacleSuccess === 'boolean');
+    const complete = !invalidatedRef.current && (fixedProtocol ? outcomesRef.current.length === plannedCount
+      && (!classroom || (validSequence && outcomesRef.current.every((outcome, index) => outcome.trialIndex === index + 1 && outcome.expectedGestureId === sequence?.[index])))
+      : typeof obstacleSuccess === 'boolean');
     const endedAt = Date.now();
     const sourceRecoveryPauses = [...recoveryPausesRef.current];
     if (openRecoveryPauseRef.current) sourceRecoveryPauses.push({ ...openRecoveryPauseRef.current, endedAt: Math.max(openRecoveryPauseRef.current.startedAt, endedAt) });
     const activeDurationMs = Math.max(0, endedAt - (startedAtRef.current ?? endedAt) - sourceRecoveryPauses.reduce((sum, pause) => sum + pause.endedAt - pause.startedAt, 0));
     const payload = {
       runKind,
+      protocolVersion, expectedTrialCount, trialSequence, runOwner,
       runId: runIdRef.current,
-      officialSequence: fixedProtocol && validateOfficialSequence(officialSequence) ? officialSequence : undefined,
+      officialSequence: fixedProtocol && validSequence && runKind !== 'practice' ? savedOfficialSequence : undefined,
       completionStatus: complete ? 'complete' as const : 'incomplete' as const,
       invalidationReason: invalidatedRef.current ?? (complete ? null : 'Run exited before completion'),
       startedAt: startedAtRef.current ?? undefined,
@@ -706,7 +731,7 @@ function GameRun({
           sourceHeldRef.current = false; setSourceHeld(false);
         }}>Resume same run</button>
       </section>}
-      {!readyToLaunch && <p role="alert" className="fixed inset-x-0 top-1/2 z-[120] text-center text-rose-200">Evaluation requires a ready model, active live stream, and valid saved 20-trial sequence.</p>}
+      {!readyToLaunch && <p role="alert" className="fixed inset-x-0 top-1/2 z-[120] text-center text-rose-200">Evaluation requires a ready model, active live stream, and valid saved {plannedCount}-trial sequence.</p>}
       <div className="pointer-events-none fixed inset-0 z-40 bg-[linear-gradient(180deg,rgba(2,6,23,.76)_0%,transparent_25%,transparent_72%,rgba(2,6,23,.62)_100%)]" />
 
       <header className="pointer-events-none fixed inset-x-0 top-0 z-[110] flex items-start justify-between gap-3 p-3 md:p-5">
@@ -789,7 +814,14 @@ function GameRun({
           <QteRing state={visibleQteState} />
           <div className="mt-3 border-t border-white/8 pt-3 text-center">
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-slate-500">Target Gesture</p>
-            <p className="mt-1 text-lg font-semibold text-white">{targetLabel}</p>
+            {(visibleQteState.expectedAction === 'jump' || visibleQteState.expectedAction === 'switch-lane') && <div
+              data-wrist-gesture-cue={visibleQteState.expectedAction === 'jump' ? 'wrist-up' : 'wrist-down'}
+              role="img" aria-label={visibleQteState.expectedAction === 'jump' ? 'Wrist up' : 'Wrist down'}
+              className="mt-2 flex flex-col items-center text-cyan-100">
+              <span aria-hidden={true} className="text-7xl font-bold leading-none">{visibleQteState.expectedAction === 'jump' ? '↑' : '↓'}</span>
+              <span className="mt-1 text-xl font-bold">{visibleQteState.expectedAction === 'jump' ? 'Wrist up' : 'Wrist down'}</span>
+            </div>}
+            {!visibleQteState.expectedAction && <p className="mt-1 text-lg font-semibold text-white">{targetLabel}</p>}
           </div>
         </section>
         <EmgTrace points={emgPoints} qteState={visibleQteState} streamActive={fixedProtocol ? streamReady === true && !invalidatedRef.current : undefined} />

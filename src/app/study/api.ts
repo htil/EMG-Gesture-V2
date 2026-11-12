@@ -3,15 +3,40 @@ import type { StoredGameRun } from './gameHandoff';
 export type ParticipantStatus = 'assigned' | 'in_progress' | 'completed';
 export type ExperimentStatus = 'active' | 'closed';
 export type Assignment = 'button' | 'threshold';
+export const CLASSROOM_PROTOCOL = 'classroom-between-subject-v1';
+export interface ClassroomConfig {
+  schemaVersion: 1; deviceId: string; classroomId: string; classroomSessionId: string;
+  assignedCondition: Assignment; configurationId: string; configurationDigest: string; setupFingerprint: string;
+  counts: { practiceExamplesPerGesture: 2; practiceGameTrials: 6; measuredExamplesPerGesture: number; measuredGameTrials: number };
+  captureDurationMs: 2000; introductionUrl: string | null;
+}
+export interface DeviceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string }
+/** New protocol is fail-closed. Never synthesize a server scope or clamp a frozen count. */
+export function validateClassroomSession(session: Partial<ClientSession>) {
+  const c = session.classroom;
+  const nonempty = (s: unknown) => typeof s === 'string' && s.trim().length > 0;
+  const count = (n: unknown, min: number, max: number) => typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+  if (!c || c.schemaVersion !== 1 || ![c.deviceId,c.classroomId,c.classroomSessionId,c.configurationId,c.configurationDigest].every(nonempty)
+    || !['button','threshold'].includes(c.assignedCondition) || c.assignedCondition !== session.condition
+    || c.captureDurationMs !== 2000 || c.counts?.practiceExamplesPerGesture !== 2 || c.counts?.practiceGameTrials !== 6
+    || !count(c.counts.measuredExamplesPerGesture,1,20) || !count(c.counts.measuredGameTrials,2,200) || c.counts.measuredGameTrials % 2 !== 0
+    || !(c.introductionUrl === null || (typeof c.introductionUrl === 'string' && /^https:\/\//.test(c.introductionUrl)))
+    || ![session.participantId,session.experimentId,session.sessionId].every(nonempty)
+    || !count(session.generation,1,Number.MAX_SAFE_INTEGER) || !count(session.round,1,Number.MAX_SAFE_INTEGER)
+    || session.capturesMin !== c.counts.measuredExamplesPerGesture || session.capturesMax !== c.counts.measuredExamplesPerGesture
+    || session.capturesPerRound !== c.counts.measuredExamplesPerGesture || session.obstacleCount !== c.counts.measuredGameTrials
+    || !count(session.startingLives,1,MAX_STARTING_LIVES)) throw new Error('Invalid classroom configuration or authoritative session scope. Rejoin and ask the researcher; no legacy defaults were applied.');
+  return c;
+}
 export function isPilotProtocol(value: unknown): boolean {
-  return value === 'between-subject-v2' || value === 'between-subject-v1' || value === 'within-subject-v1';
+  return value === CLASSROOM_PROTOCOL || value === 'between-subject-v2' || value === 'between-subject-v1' || value === 'within-subject-v1';
 }
 export function requiresCollectionSurvey(value: unknown): boolean {
   return value === 'between-subject-v1' || value === 'within-subject-v1';
 }
 export function practiceDisposition(session: ClientSession | null | undefined) {
   const practice = session?.protocolState?.practice;
-  return practice && (practice.status === 'completed' || practice.status === 'skipped')
+  return practice && (practice.status === 'completed' || practice.status === 'skipped' || practice.status === 'not_required')
     && practice.sessionId === session?.sessionId && practice.generation === session?.generation
     && practice.round === session?.round && practice.condition === session?.condition ? practice : null;
 }
@@ -30,7 +55,7 @@ export function clampStudyCount(value: unknown, fallback: number, min: number, m
 }
 
 export interface ProtocolState {
-  practice?: { status: 'completed' | 'skipped'; at: number; sessionId: string; generation: number; round: number; condition: Assignment };
+  practice?: { attemptId?: string; status: 'required' | 'in_progress' | 'completed' | 'skipped' | 'not_required'; at: number; sessionId: string; generation: number; round: number; condition: Assignment };
   sessionId?: string;
   trainingStatus?: 'success' | 'failure' | null;
   generation: number; visit: number; condition: Assignment;
@@ -39,6 +64,9 @@ export interface ProtocolState {
 }
 
 export interface Experiment {
+  classroom?: ClassroomConfig;
+  configurationLocked?: boolean;
+  lockedAt?: string | null;
   protocolVersion?: string;
   id: string;
   name: string;
@@ -74,6 +102,7 @@ export interface ParticipantRoundHistory {
 }
 
 export interface Participant {
+  classroom?: ClassroomConfig;
   roundHistory?: ParticipantRoundHistory;
   repeatRoundsVersion?: 1;
   canStartNextRound?: boolean;
@@ -170,6 +199,8 @@ export interface SaveAlert {
 }
 
 export interface ClientSession {
+  classroom?: ClassroomConfig;
+  practiceSequence?: Array<'wrist-up' | 'wrist-down'>;
   repeatRoundsVersion?: 1;
   canStartNextRound?: boolean;
   finalizationReceipt?: unknown;
@@ -229,6 +260,7 @@ export function loadClientSession(): ClientSession | null {
       stage?: string;
       unlockedThrough?: string;
     };
+    if (parsed.protocolVersion === CLASSROOM_PROTOCOL) validateClassroomSession(parsed);
     const rawStage = String(parsed.stage ?? '');
     const rawUnlocked = String(parsed.unlockedThrough ?? '');
     const stage = rawStage === 'compare' ? 'results' : rawStage;
@@ -242,6 +274,7 @@ export function loadClientSession(): ClientSession | null {
     if (stage !== 'capture' && stage !== 'review' && stage !== 'game' && stage !== 'results' && stage !== 'done') return null;
     if (unlockedThrough !== 'capture' && unlockedThrough !== 'review' && unlockedThrough !== 'game' && unlockedThrough !== 'results') return null;
     return {
+      classroom: parsed.classroom, practiceSequence: parsed.practiceSequence,
       repeatRoundsVersion: parsed.repeatRoundsVersion, canStartNextRound: parsed.canStartNextRound,
       finalizationReceipt: parsed.finalizationReceipt, finalizationReceiptDigest: parsed.finalizationReceiptDigest,
       protocolVersion: parsed.protocolVersion ?? 'legacy-fixed-v1',
@@ -280,6 +313,13 @@ export function loadClientSession(): ClientSession | null {
 }
 
 export function saveClientSession(session: ClientSession) {
+  if (session.protocolVersion === CLASSROOM_PROTOCOL) {
+    validateClassroomSession(session);
+    const raw = JSON.stringify({ ...session, updatedAt: Date.now() });
+    localStorage.setItem(SESSION_KEY, raw);
+    if (localStorage.getItem(SESSION_KEY) !== raw) throw new Error('Classroom session was not confirmed in durable browser storage.');
+    return;
+  }
   const stamped = { ...session, updatedAt: Date.now() };
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(stamped));
@@ -360,6 +400,20 @@ export function confirmCollectionSurvey(session: ClientSession, pin: string) {
   return request<ProtocolState>('/api/study/protocol/survey', { method: 'POST', body: JSON.stringify({ id: session.participantId, generation: session.generation, round: session.round, condition: session.condition, sessionId: session.sessionId, confirmed: true }) }, pin);
 }
 
+export function getDeviceIdentity(pin: string) {
+  return request<{device: DeviceIdentity}>('/api/study/device', undefined, pin);
+}
+export function updateDeviceIdentity(pin: string, label: string) {
+  return request<{device: DeviceIdentity}>('/api/study/device', {method:'PATCH', body:JSON.stringify({label})}, pin);
+}
+export function decideGesturePractice(session: ClientSession, pin: string, action: 'skip' | 'require', reason: string) {
+  if (!pin.trim() || !reason.trim()) return Promise.reject(new Error('Researcher PIN and reason are required.'));
+  validateClassroomSession(session);
+  return request<ProtocolState>('/api/study/protocol/practice/decision', {method:'POST',body:JSON.stringify({
+    id:session.participantId,sessionId:session.sessionId,generation:session.generation,round:session.round,condition:session.condition,action,reason,
+  })}, pin);
+}
+
 export function skipGesturePractice(session: ClientSession, pin: string) {
   if (!pin.trim()) return Promise.reject(new Error('Researcher PIN is required to skip gesture practice.'));
   return request<ProtocolState>('/api/study/protocol/practice/skip', { method: 'POST', body: JSON.stringify({
@@ -384,7 +438,8 @@ export function listExperiments(pin: string) {
 }
 
 export function createExperiment(pin: string, input: {
-  protocolVersion?: 'between-subject-v2' | 'between-subject-v1' | 'within-subject-v1' | 'legacy-fixed-v1';
+  classroomId?: string; classroomSessionId?: string; assignedCondition?: Assignment; introductionUrl?: string | null;
+  protocolVersion?: 'classroom-between-subject-v1' | 'between-subject-v2' | 'between-subject-v1' | 'within-subject-v1' | 'legacy-fixed-v1';
   name: string;
   repetitions: number;
   capturesMin: number;
@@ -400,6 +455,7 @@ export function createExperiment(pin: string, input: {
 }
 
 export function updateExperiment(pin: string, id: string, patch: Partial<{
+  classroomId: string; classroomSessionId: string; assignedCondition: Assignment; introductionUrl: string | null;
   name: string;
   notes: string;
   status: ExperimentStatus;
