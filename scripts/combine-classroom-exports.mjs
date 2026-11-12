@@ -30,6 +30,17 @@ async function combine(out,inputs) {
  exports.push({deviceId:m.device.deviceId,exportId:m.exportId,sha256,snapshot,sourceFiles:[path.resolve(file)],manifest:m,entries});
  for(const p of m.participants) {const {rounds:rs,...metadata}=p;const base={...metadata,identity:identity([p.deviceId,p.participantId]),provenance:[{exportId:m.exportId,sourceFile:path.resolve(file),entry:'classroom-export-manifest.json'}]};participants.push(base);for(const r of rs??[])rounds.push({...base,...r,identity:identity([p.deviceId,p.participantId,r.sessionId,r.generation,r.round])});}
  }
+ // Independent Surfaces cannot synchronize, so disagreement is only detectable here. Refuse before writing anything.
+ const seenExports=new Map(),classes=new Map();
+ for(const e of exports){
+  if(seenExports.has(e.manifest.exportId))fail(`Duplicate exportId ${e.manifest.exportId}: the same export was supplied twice (${seenExports.get(e.manifest.exportId)} and ${e.sourceFiles[0]}).`);
+  seenExports.set(e.manifest.exportId,e.sourceFiles[0]);
+  for(const c of e.manifest.classrooms??[]){
+   const key=identity([c.classroomId,c.classroomSessionId]),prior=classes.get(key);
+   if(!prior){classes.set(key,{c,file:e.sourceFiles[0]});continue;}
+   for(const field of ['assignedCondition','setupFingerprint'])if(prior.c[field]!==c[field])fail(`Conflicting ${field} for classroom ${c.classroomId} / meeting ${c.classroomSessionId}: ${JSON.stringify(prior.c[field])} in ${prior.file} vs ${JSON.stringify(c[field])} in ${e.sourceFiles[0]}. Surfaces in one classroom must share one setup; do not combine until resolved.`);
+  }
+ }
  await mkdir(out);try {for(let i=0;i<exports.length;i++){const target=path.join(out,exports[i].snapshot);await mkdir(path.dirname(target),{recursive:true});await copyFile(inputs[i],target,constants.COPYFILE_EXCL);}
  for(const [name,rows] of Object.entries({participants,rounds,trials})){await writeFile(path.join(out,name+'.json'),JSON.stringify(rows,null,2),{flag:'wx'});await writeFile(path.join(out,name+'.csv'),csv(rows),{flag:'wx'});}
  await writeFile(path.join(out,'combined-manifest.json'),JSON.stringify({schemaVersion:1,exports,counts:{participants:participants.length,rounds:rounds.length,trials:trials.length}},null,2),{flag:'wx'});

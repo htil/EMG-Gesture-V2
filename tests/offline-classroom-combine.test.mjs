@@ -31,3 +31,23 @@ test('two SYNTHETIC devices retain compound identities and exact ZIP snapshots i
  assert.equal((await json(path.join(out,'rounds.json'))).length,2);
  assert.match(await readFile(path.join(out,'participants.csv'),'utf8'),/SYNTHETIC-device-A/);
 });
+
+// Cross-Surface consistency: the combiner is the only place two independent stores meet, so it must refuse (not merge) disagreement.
+const withClassroom = (m, patch) => { const c = {...m.classrooms[0], ...patch}; return {...m, classrooms:[c], participants:m.participants.map(p => ({...p, ...patch}))}; };
+for (const [name, patch] of [['assignedCondition', {assignedCondition:'threshold'}], ['setupFingerprint', {setupFingerprint:'synthetic-DIFFERENT'}]]) {
+ test(`combine refuses the same classroom+meeting when ${name} differs between Surfaces, and writes nothing`,async()=>{
+  const root=await sandbox(), a=await archive(root,'a.zip',fixture()), b=await archive(root,'b.zip',withClassroom(fixture('SYNTHETIC-device-B',2),patch));
+  const out=path.join(root,'out'); const result=run(out,[a.file,b.file]);
+  assert.notEqual(result.status,0); assert.match(result.stderr,new RegExp(name)); await assert.rejects(access(out),'no partial output directory');
+  assert.equal(digest(await readFile(a.file)),digest(a.b)); assert.equal(digest(await readFile(b.file)),digest(b.b));
+ });
+}
+test('combine accepts different classrooms or meetings with different conditions (only same class+meeting must agree)',async()=>{
+ const root=await sandbox(), a=await archive(root,'a.zip',fixture()), b=await archive(root,'b.zip',withClassroom(fixture('SYNTHETIC-device-B',2),{classroomId:'SYNTHETIC-other-class',assignedCondition:'threshold',setupFingerprint:'synthetic-other'}));
+ assert.equal(run(path.join(root,'out'),[a.file,b.file]).status,0);
+});
+test('combine refuses the same export supplied twice (duplicate exportId) instead of double counting',async()=>{
+ const root=await sandbox(), a=await archive(root,'a.zip',fixture()), b=await archive(root,'copy of a.zip',fixture());
+ const out=path.join(root,'out'); const result=run(out,[a.file,b.file]);
+ assert.notEqual(result.status,0); assert.match(result.stderr,/duplicate|exportId/i); await assert.rejects(access(out));
+});
