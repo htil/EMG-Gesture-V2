@@ -46,8 +46,20 @@ async function mount(t,condition='button',{gate=false,captures=6,trials=10}={}) 
  const chooseMock=async()=>{if(!gate&&button('Mock')&&!button('Start mock stream')&&!button('Pause stream'))await settle(()=>button('Mock').props.onClick());};
  const click=async label=>{const b=button(label);assert.ok(b,'button '+label);assert.equal(!!b.props.disabled,false,label+' enabled');await settle(()=>b.props.onClick());if(label==='Back to capture')await chooseMock();};
  const advance=async ms=>{for(let end=now+ms;now<end;){now=Math.min(now+50,end);await settle(()=>{for(const [id,v]of [...timers])if(v.at<=now){if(v.repeat)v.at=now+v.ms;else timers.delete(id);v.fn();}});}};
- t.after(async()=>{await settle(()=>renderer.unmount());fs.rmSync(data,{recursive:true,force:true});Date.now=original;globalThis.setInterval=oi;globalThis.clearInterval=oc;});
+ t.after(async()=>{await settle(()=>renderer.unmount());
+  // Drain this mount's own async work against ITS server/storage before the next test swaps the globals.
+  await advance(3000);await Promise.race([m.exports.whenCollectionSaved().catch(()=>{}),new Promise(r=>setImmediate(r))]);await advance(500);
+  fs.rmSync(data,{recursive:true,force:true});Date.now=original;globalThis.setInterval=oi;globalThis.clearInterval=oc;});
  await advance(50);await chooseMock();
- return {...f,p,whenSaved:()=>m.exports.whenCollectionSaved(),whenPracticeSaved:()=>m.exports.whenPracticeSaved(),emitGame:handoff=>settle(()=>m.exports.submitGameRun(handoff)),get renderer(){return renderer;},click,button,advance,writes,settle,remount:async()=>{await settle(()=>renderer.unmount());await settle(()=>{renderer=create(React.createElement(m.exports.default));});await chooseMock();},showGate:async()=>{await settle(()=>renderer.unmount());await settle(()=>{renderer=create(React.createElement(m.exports.Gate));});},reload:async()=>{await settle(()=>renderer.unmount());m=loadModule();await settle(()=>{renderer=create(React.createElement(m.exports.default));});await advance(100);await chooseMock();},hold:promise=>{saveGate=promise;},read:async()=>(await f.call('GET','/practice/'+p.id)).body.records};
+ return {...f,p,whenSaved:()=>m.exports.whenCollectionSaved(),whenPracticeSaved:()=>m.exports.whenPracticeSaved(),emitGame:handoff=>settle(()=>m.exports.submitGameRun(handoff)),get renderer(){return renderer;},click,button,advance,writes,settle,switchParticipant:async(next,{leave=true}={})=>{
+  // Same app instance, module state, browser storage, fetch and server: what a real Surface does between participants.
+  if(leave&&button('Leave'))await click('Leave');
+  const exp=await call('POST','/experiments',{name:'Second synthetic classroom',protocolVersion:'classroom-between-subject-v1',classroomId:'class-'+next+'-2',classroomSessionId:'meeting-2',assignedCondition:next,repetitions:1,capturesMin:captures,capturesMax:captures,obstacleCount:trials},true);assert.equal(exp.status,201,JSON.stringify(exp));
+  const gen=await call('POST','/participants/generate',{experimentId:exp.body.id,count:1,assignment:next,isTestParticipant:true},true);assert.equal(gen.status,201,JSON.stringify(gen));
+  const q=gen.body.participants[0],jr=await call('POST','/join',{id:q.id});assert.equal(jr.status,200,JSON.stringify(jr));
+  localStorage.setItem('emg-study-session',JSON.stringify({...jr.body,updatedAt:1,stage:'capture',unlockedThrough:'capture',modelRevisionId:null,trials:[],runs:[],pendingReplacements:[],openCapture:null,trainingRun:null}));
+  await settle(()=>renderer.unmount());await settle(()=>{renderer=create(React.createElement(m.exports.default));});await advance(100);await chooseMock();
+  return {p:q,joined:jr.body,experiment:exp.body};
+},remount:async()=>{await settle(()=>renderer.unmount());await settle(()=>{renderer=create(React.createElement(m.exports.default));});await chooseMock();},showGate:async()=>{await settle(()=>renderer.unmount());await settle(()=>{renderer=create(React.createElement(m.exports.Gate));});},reload:async()=>{await settle(()=>renderer.unmount());m=loadModule();await settle(()=>{renderer=create(React.createElement(m.exports.default));});await advance(100);await chooseMock();},hold:promise=>{saveGate=promise;},read:async()=>(await f.call('GET','/practice/'+p.id)).body.records};
 }
 export {mount, text};
