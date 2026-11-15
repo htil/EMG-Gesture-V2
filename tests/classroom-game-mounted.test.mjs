@@ -105,3 +105,31 @@ test('a trial with no prediction archives no fabricated diagnostics',async t=>{
  await f.settle(()=>original.onRunComplete());
  for(const o of f.runs[0].outcomes){assert.equal(o.result,'recording_failure');assert.equal(o.diagnostics,null);assert.ok(o.evaluationWindow,'the window the failed prediction saw is still archived');}
 });
+
+test('a recording_failure trial that never reached the processing step still carries explicit null evidence, and real evidence is never discarded',async t=>{
+ // Regression for fc09e96: evidence was attached only in the processing branch, so a trial that resolved without it
+ // was emitted with the evidence keys absent, and the server (correctly) refused the whole run.
+ const f=await fixture(t,{predictWindow:()=>null});const o=f.options;
+ for(let i=1;i<=6;i++){const encounterId='trial'+i,expectedAction=o.trialSequence[i-1]==='wrist-up'?'jump':'switch-lane';
+  await f.tick(encounterId);
+  if(i!==4)await f.settle(()=>o.onQteUpdate({status:'processing',progress:1,encounterId,trialIndex:i,expectedAction,switchDirection:1}));
+  await f.settle(()=>o.onObstacleResult({correct:false,encounterId,expectedAction,trialIndex:i}));}
+ await f.settle(()=>o.onRunComplete());
+ const run=f.runs[0];assert.equal(run.outcomes.length,6);
+ for(const x of run.outcomes){
+  assert.equal(x.result,'recording_failure');
+  assert.ok('evaluationWindow' in x&&'diagnostics' in x,`trial ${x.trialIndex}: evidence keys must always be present for classroom runs`);
+  assert.equal(x.diagnostics,null,`trial ${x.trialIndex}: no prediction means no diagnostics (never fabricated)`);
+ }
+ const skipped=run.outcomes[3];
+ assert.equal(skipped.evaluationWindow,null,'no recording window existed for the trial that skipped processing: explicit null, nothing invented');
+ // Trials that did reach processing keep the window the classifier actually saw (not discarded, not replaced by null).
+ for(const x of run.outcomes.filter(y=>y.trialIndex!==4)){assert.ok(x.evaluationWindow&&x.evaluationWindow.points.length>0,`trial ${x.trialIndex}: real window preserved`);}
+ // The server's own rule accepts exactly what the game now emits...
+ const {retainOutcomeEvidence}=await import('../server/classroom-instrumentation.mjs');
+ for(const x of run.outcomes){assert.doesNotThrow(()=>retainOutcomeEvidence(x),`server accepts trial ${x.trialIndex}`);}
+ // ...and stays strict: omitting the keys, or claiming a prediction without its window, is still refused.
+ const bare={...skipped};delete bare.evaluationWindow;delete bare.diagnostics;
+ assert.throws(()=>retainOutcomeEvidence(bare),/explicit null/);
+ assert.throws(()=>retainOutcomeEvidence({...skipped,result:'wrong',predictedGestureId:'wrist-up',evaluationWindow:null,diagnostics:null}),/evaluation window/i);
+});

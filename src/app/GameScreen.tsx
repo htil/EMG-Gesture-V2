@@ -597,6 +597,13 @@ function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComple
                 result: recognitionResult(expectedGesture.id, prediction),
                 predictedGestureId: prediction?.predictedGestureId ?? null,
                 predictedGestureName: prediction?.predictedGestureName ?? null,
+                // Classroom runs state evidence explicitly: whatever was archived for this trial, else null.
+                // (A trial that never reached the processing step has no window and no diagnostics; they are
+                // never invented here, and archived values are never overwritten.)
+                ...(classroom ? {
+                  evaluationWindow: trialMetadataRef.current.get(encounterId)?.evaluationWindow ?? null,
+                  diagnostics: trialMetadataRef.current.get(encounterId)?.diagnostics ?? null,
+                } : {}),
               });
             }
           },
