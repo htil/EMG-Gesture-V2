@@ -58,6 +58,7 @@ import { runInstrumentation } from './instrumentation';
 import ResultsPanel from './ResultsPanel';
 import GuidedPractice from './GuidedPractice';
 import PracticeGuide from './PracticeGuide';
+import { PRACTICE_GUIDE_SLOT_HEIGHT } from './practiceLayout.mjs';
 import { practiceGuidance } from './practiceGuidance';
 import type { FrozenCalibration } from './frozenCalibration.mjs';
 import { savePracticeCheckpoint } from './durablePractice';
@@ -130,14 +131,14 @@ function StepMap({
 }) {
   const activeIndex = stage === 'done' ? STEPS.length : STEPS.findIndex((step) => step.id === stage);
   return (
-    <section className="rounded-[28px] border border-white/25 bg-slate-900/80 p-4 md:p-6" aria-label="Session steps">
-      <div className="mb-4 flex items-end justify-between gap-3">
+    <section className="rounded-[24px] border border-white/25 bg-slate-900/80 p-3 md:p-4" aria-label="Session steps">
+      <div className="mb-2 flex items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-cyan-300/80">Round {round}{repetitions === undefined ? '' : ` of ${repetitions}`}</p>
-          <h1 className="mt-1 text-2xl font-light text-white">Capture, review, play, then see results</h1>
+          <h1 className="mt-0.5 text-lg font-light text-white">Capture, review, play, then see results</h1>
         </div>
       </div>
-      <ol className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <ol className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         {STEPS.map((step, index) => {
           const active = index === activeIndex;
           const available = stage !== 'done' && canVisit(step.id);
@@ -148,7 +149,7 @@ function StepMap({
                 type="button"
                 disabled={!available || active}
                 onClick={() => onSelect(step.id)}
-                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-4 text-left transition disabled:cursor-default ${
+                className={`flex min-h-[48px] w-full items-center gap-3 rounded-2xl border px-4 py-2.5 text-left transition disabled:cursor-default ${
                   active
                     ? 'border-cyan-300/40 bg-cyan-300/10'
                     : available
@@ -263,7 +264,7 @@ function LivePanel({
 
   return (
     <section className={`overflow-hidden rounded-[28px] border bg-slate-900/80 transition-colors ${isRecording ? 'border-cyan-300/40 shadow-[0_0_48px_rgba(34,211,238,0.14)]' : 'border-white/25'}`}>
-      <div className="flex items-center justify-between gap-3 border-b border-white/20 px-5 py-4">
+      <div className="flex items-center justify-between gap-3 border-b border-white/20 px-5 py-2.5">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cyan-400/10 text-cyan-300">
             <Waves className="h-5 w-5" />
@@ -277,7 +278,7 @@ function LivePanel({
           <CaptureCounter isRecording={isRecording} recordingProgress={recordingProgress} segmentDurationMs={segmentDurationMs} status={captureStatus} />
         </div>
       </div>
-      <div data-practice-target="signal" className="relative h-[300px] px-2 pt-3">
+      <div data-practice-target="signal" className="relative h-[260px] px-2 pt-3">
         {overlay && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
             <div className="rounded-3xl border border-cyan-300/30 bg-slate-950/80 px-8 py-5 text-center shadow-2xl backdrop-blur-sm">
@@ -1887,7 +1888,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
         <p>{isStreaming ? 'Rest your hand and complete the resting setup. No full restart is needed.' : 'Reconnect the Ganglion, then redo resting calibration. Your saved captures and game progress stay here.'}</p>
         {liveConnectionStatus === 'error' && <p>{liveConnectionMessage}</p>}
       </ParticipantDialog>}
-      <main className="relative mx-auto max-w-6xl space-y-5 px-4 py-6 md:px-6">
+      <main className="relative mx-auto max-w-6xl space-y-3 px-4 py-4 md:px-6">
         {!!recoveryError && <section role="alert" aria-label="Raw/context recovery blocked" className="rounded-2xl border border-rose-300/50 bg-rose-950/40 p-5">
           <h2 className="font-medium">Raw/context recovery blocked</h2>
           <p className="mt-2 text-sm">{recoveryError}</p>
@@ -1928,7 +1929,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
             revisionRef.current = null; openCapture.current = null;
             setRehearsal(rehearsalSession(session)); setGestureId(DEFAULT_GESTURES[0].id); setPracticeMode('rehearsal');
           }} />}
-        {inPractice && <div data-study-layout="practice-guidance-slot" className="h-64 overflow-hidden">{practiceGuide && <PracticeGuide step={practiceGuide} busy={isRecording || countingDown || training || saving} />}</div>}
+        {inPractice && <div data-study-layout="practice-guidance-slot" style={{ height: PRACTICE_GUIDE_SLOT_HEIGHT }} className="overflow-hidden">{practiceGuide && <PracticeGuide step={practiceGuide} busy={isRecording || countingDown || training || saving} />}</div>}
         {inPractice && gameIntroduction && <section aria-label="Practice game introduction" className="rounded-3xl border border-cyan-300/40 bg-slate-900 p-6 text-white">
           <p className="text-sm uppercase tracking-wide text-cyan-200">Before the practice game</p>
           <h1 className="mt-2 text-2xl">Try your practice model, not a surprise task</h1>
@@ -1944,28 +1945,32 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
             <button data-practice-target="start-game" type="button" disabled={!modelReady || training || saving || gameIntroduction.revision !== session.modelRevisionId} className="rounded-xl bg-cyan-300 px-5 py-3 text-slate-950 disabled:opacity-40" onClick={() => goTo('game', true)}>Start practice game</button>
           </div>
         </section>}
-        {inPractice && !gameIntroduction && <section aria-label="Practice objective" className="rounded-3xl border-2 border-cyan-300/50 bg-slate-900 p-5">
-          <p className="text-sm font-semibold uppercase tracking-wider text-cyan-200">{briefPractice ? 'Practice — examples stay separate' : 'Practice — separate model and records'}</p>
-          <p className="mt-2 text-sm text-slate-200">Keep your palm down. Wrist up means bend your wrist upward (extension); Wrist down means bend it downward (flexion). Practise {session.protocolVersion===CLASSROOM_PROTOCOL?'two':'three'} examples of each. Rest between movements; resting is setup, not a gesture class.</p>
-          <div data-study-layout="practice-save-status" className="mt-2 h-32 overflow-y-auto" aria-live="polite">
+        {inPractice && !gameIntroduction && <section aria-label="Practice objective" className="rounded-2xl border-2 border-cyan-300/50 bg-slate-900 px-4 py-2">
+          <div data-study-layout="practice-save-status" className="flex h-9 items-center justify-between gap-3" aria-live="polite">
+            <p className="text-xs font-semibold uppercase tracking-wider text-cyan-200">{briefPractice ? 'Practice — examples stay separate' : 'Practice — separate model and records'}</p>
+            <div className="flex items-center gap-3">
               {practiceArchive.current && <p className="text-xs text-slate-300">{practiceArchive.current.pending.length ? `${practiceArchive.current.pending.length} practice records waiting to save` : 'Practice records saved and read back'}</p>}
-          <DismissibleNotice message={practiceStorageError || practiceArchive.current?.error || ''} summary="Practice save issue" />
-          {(!!practiceStorageError || !!practiceArchive.current?.pending.length) && <button data-practice-target="practice-save-retry" type="button" className="mt-3 rounded-xl border border-white/30 px-4 py-2" onClick={() => {
-              if(practiceArchive.current && rehearsal) {
-                try { savePracticeCheckpoint(practiceArchive.current.rest,rehearsal);setPracticeStorageError(''); }
-                catch(cause) {setPracticeStorageError(cause instanceof Error?cause.message:'Practice storage failed.');return;}
-              }
-              void practiceArchive.current?.flush();
-            }}>Retry saving practice</button>}
+              {(!!practiceStorageError || !!practiceArchive.current?.pending.length) && <button data-practice-target="practice-save-retry" type="button" className="min-h-[36px] rounded-lg border border-white/30 px-3 text-xs" onClick={() => {
+                if(practiceArchive.current && rehearsal) {
+                  try { savePracticeCheckpoint(practiceArchive.current.rest,rehearsal);setPracticeStorageError(''); }
+                  catch(cause) {setPracticeStorageError(cause instanceof Error?cause.message:'Practice storage failed.');return;}
+                }
+                void practiceArchive.current?.flush();
+              }}>Retry saving practice</button>}
             </div>
+          </div>
+          <p className="text-sm leading-5 text-slate-200">Keep your palm down. Wrist up means bend your wrist upward (extension); Wrist down means bend it downward (flexion). Practise {session.protocolVersion===CLASSROOM_PROTOCOL?'two':'three'} examples of each. Rest between movements; resting is setup, not a gesture class.</p>
+          <DismissibleNotice message={practiceStorageError || practiceArchive.current?.error || ''} summary="Practice save issue" className="mt-1" />
         </section>}
-        {!practiceActive && <StepMap stage={stage} round={session.round} repetitions={session.repeatRoundsVersion === 1 ? undefined : session.repetitions} reachedIndex={reachedIndex} canVisit={canVisit} onSelect={goTo} />}
+        {!practiceActive && !inPractice && <StepMap stage={stage} round={session.round} repetitions={session.repeatRoundsVersion === 1 ? undefined : session.repetitions} reachedIndex={reachedIndex} canVisit={canVisit} onSelect={goTo} />}
         {!practiceSetup && stage === 'capture' && !inPractice && !(session.protocolVersion === 'between-subject-v2' && currentPractice) && <button type="button" data-practice-entry disabled={!!recoveryError || isRecording || countingDown || saving || training}
           onClick={() => { if (submissionOperation.current || recoveryBlocked.current || trainingOperation.current) return; cancelOpenCapture('Entering practice.'); setPracticeMode('setup'); }} className="rounded-xl border border-white/30 px-4 py-2.5 text-xs text-slate-200 disabled:opacity-40">Reopen guided practice</button>}
 
-        {!practiceActive && stage === 'capture' && <section aria-label="Fixed rest calibration" className="rounded-xl border border-white/30 p-4 text-sm">
-          <p role="status">{calibration ? 'Resting setup saved.' : 'Redo your resting setup before recording.'}</p>
-          <button data-practice-target="recalibrate" type="button" disabled={!!recoveryError || isRecording || countingDown || saving || training} onClick={redoRestSetup} className="mt-3 rounded-xl border border-white/30 px-4 py-2 disabled:opacity-40">Redo resting setup</button>
+        {!practiceActive && stage === 'capture' && <section aria-label="Fixed rest calibration" className="rounded-xl border border-white/30 px-4 py-1.5 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+          <p role="status" className="min-w-0 flex-1">{calibration ? 'Resting setup saved.' : 'Redo your resting setup before recording.'}</p>
+          <button data-practice-target="recalibrate" type="button" disabled={!!recoveryError || isRecording || countingDown || saving || training} onClick={redoRestSetup} className="min-h-[40px] rounded-xl border border-white/30 px-4 disabled:opacity-40">Redo resting setup</button>
+          </div>
           {session.isTestParticipant === true && <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer">Rest setup details</summary>
           <p role="status">{calibration ? `Fixed rest boundary ${calibration.threshold.toPrecision(4)} envelope units · revision ${calibration.revision}. 300ms rest / 100ms activity holds. Graph: 0 to ${calibration.displayMax.toPrecision(4)}, clipped at the top; guide = fixed boundary.` : 'No live rest calibration. Threshold active captures are blocked. Reconnect if needed and explicitly recalibrate; saved samples, models and results are kept.'}</p>
           <p className="mt-2">Check fresh resting activity against the guide, then use comfortable movements in the existing Practice flow. These are detector checks, not physiological onset validation. If checks fail, ask the researcher and repeat rest; the boundary is never tuned from gestures.</p>
@@ -2140,7 +2145,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
                 </div>
 
                 </fieldset></details>}
-                <div data-practice-target="capture-method" className="mt-4 h-36 overflow-y-auto rounded-2xl border border-white/25 bg-white/[0.03] p-4">
+                <div data-practice-target="capture-method" className={`mt-4 overflow-y-auto rounded-2xl border border-white/25 bg-white/[0.03] p-4 ${inPractice ? 'h-16' : 'h-36'}`}>
                   <p className="text-xs font-medium text-cyan-100">
                     {captureStatus.label}
                   </p>
@@ -2338,6 +2343,8 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
             saveError={saveError}
           /></div>
         )}
+        {/* Practice only: the same stage navigation, placed after the working area so capture/review controls are not pushed down. */}
+        {!practiceActive && inPractice && <StepMap stage={stage} round={session.round} repetitions={session.repeatRoundsVersion === 1 ? undefined : session.repetitions} reachedIndex={reachedIndex} canVisit={canVisit} onSelect={goTo} />}
       </main>
       {inspectedTrialId && trials.some((trial) => trial.id === inspectedTrialId) && (
         <SampleGraphPanel

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PRACTICE_GUIDE_SLOT_HEIGHT } from '../src/app/study/practiceLayout.mjs';
 import { build } from 'esbuild';
 import { createRequire, Module } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -35,13 +36,13 @@ async function mounted(t) {
 
 test('practice guidance stays in the reserved dock through capture, copy and save-state updates', async t => {
   const view = await mounted(t);
-  assert.equal(view.slot().props.style.height, 256);
+  assert.equal(view.slot().props.style.height, PRACTICE_GUIDE_SLOT_HEIGHT);
   assert.notEqual(view.section().props.style.position, 'fixed', 'target highlighting must not pull the guide panel out of its reserved slot');
   assert.ok(view.observed.every(n => n === view.target), 'do not measure/observe the guide panel whose wrapping formerly fed back into placement');
   const dock = view.section().props.style;
   for (const [busy, body] of [[true, 'Recording. Hold until the window ends.'], [false, 'Saving your captured example.'], [false, 'Saved. Return to neutral before the next example.']]) {
     await view.update({ ...view.base, busy, step: { ...view.base.step, body } });
-    assert.equal(view.slot().props.style.height, 256);
+    assert.equal(view.slot().props.style.height, PRACTICE_GUIDE_SLOT_HEIGHT);
     assert.deepEqual(view.section().props.style, dock, 'busy/copy updates do not change guide positioning or width');
   }
   assert.equal(view.scrolls, 0, 'a guide update never moves the participant viewport');
@@ -57,7 +58,7 @@ test('separate spotlight follows the actual target after resize without repositi
 
 test('hiding guidance preserves its slot and remains hidden on copy changes until an actual new step', async t => {
   const view = await mounted(t); await view.click();
-  assert.equal(view.slot().props.style.height, 256);
+  assert.equal(view.slot().props.style.height, PRACTICE_GUIDE_SLOT_HEIGHT);
   assert.equal(view.renderer.root.findAllByType('button')[0].props['aria-expanded'], false);
   assert.equal(view.spotlight(), undefined);
   await view.update({ ...view.base, step: { ...view.base.step, body: 'Another saving update.' } });

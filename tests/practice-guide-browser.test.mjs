@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PRACTICE_GUIDE_SLOT_HEIGHT } from '../src/app/study/practiceLayout.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ test('actual Chromium keeps practice dock and capture control stationary while c
       const box = selector => { const n = document.querySelector(selector), r = n?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null; };
       return { panel: box('[aria-label="Practice guidance"]'), slot: box('[data-practice-guide-slot]'), control: box('[data-capture-control]'), highlight: box('[data-practice-highlight]') };
     });
-    const before = await measure(); assert.equal(before.slot.height, 256);
+    const before = await measure(); assert.equal(before.slot.height, PRACTICE_GUIDE_SLOT_HEIGHT);
     const samples = [];
     for (let cycle = 0; cycle < 12; cycle++) {
       await page.evaluate(c => window.practiceDockCycle(c), cycle);
