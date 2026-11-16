@@ -1192,7 +1192,9 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           const visit=protocolState(participant),r=body.record;
           if(r?.attemptId!==visit.practice?.attemptId)conflict('Practice attempt was not issued by this joined round.');
           if(r.kind!=='rest'&&!['required','in_progress','completed'].includes(visit.practice.status))conflict('Gesture practice is not admitted for this round.');
-          if(visit.lock)conflict('Official dataset is locked; Practice cannot change.');
+          // A resting setup (reconnect recovery) changes neither the locked samples nor the model: rests are append-only and samples
+          // reference theirs by id. Only rests may be saved after the lock; every other Practice record stays refused.
+          if(visit.lock&&r.kind!=='rest')conflict('Official dataset is locked; Practice cannot change.');
         }
         const directory = path.join(collectionDir(sessionsDir, participant.id, body.record?.sessionId), 'practice');
         const archived = (isClassroom(participant) ? readJsonFilesStrict : readJsonFiles)(directory);
