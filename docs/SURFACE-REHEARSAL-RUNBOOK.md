@@ -122,6 +122,7 @@ Mark each with date/initials; record failures verbatim.
 - [ ] Resting calibration → practice (2 per gesture) → practice game (6 trials) → measured (6 per gesture) → official game (10 trials) → Submit
 - [ ] Practice-skip: researcher PIN + reason recorded; calibration still required
 - [ ] **Consecutive participants**: second test participant on the same Surface, no page reload; no data from the first appears
+- [ ] **Held official game** (fixed in `4d1cd6c`; verified only on a simulated signal, never on hardware): during the official game, cause a signal stall (disconnect the Ganglion). The game shows "Game held — reconnect, then redo resting setup". Reconnect, press **Redo resting setup**, record the 10 s rest, press **Resume same run**. Expect the run to continue and finish with no error banner. The official dataset and model stay locked throughout (a rest is the only record accepted after the lock). Record anything else verbatim.
 - [ ] **Ganglion reconnect**: unplug/disconnect mid-session; app asks to reconnect and redo resting setup; pending saves preserved; session continues without a full restart
 - [ ] Submit completes and shows saved
 - [ ] **Restart recovery**: stop the server terminal, relaunch with the same `--data-dir` and port; participant re-enters ID and resumes; device ID and fingerprint unchanged
