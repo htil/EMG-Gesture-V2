@@ -10,7 +10,7 @@ export interface ClassroomConfig {
   counts: { practiceExamplesPerGesture: 2; practiceGameTrials: 6; measuredExamplesPerGesture: number; measuredGameTrials: number };
   captureDurationMs: 2000; introductionUrl: string | null;
 }
-export interface DeviceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string }
+export interface DeviceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string; station?: number }
 /** New protocol is fail-closed. Never synthesize a server scope or clamp a frozen count. */
 export function validateClassroomSession(session: Partial<ClientSession>) {
   const c = session.classroom;

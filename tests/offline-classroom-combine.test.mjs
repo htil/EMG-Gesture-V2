@@ -54,3 +54,20 @@ test('combine refuses the same export supplied twice (duplicate exportId) instea
  const out=path.join(root,'out'); const result=run(out,[a.file,b.file]);
  assert.notEqual(result.status,0); assert.match(result.stderr,/duplicate|exportId/i); await assert.rejects(access(out));
 });
+
+// Station numbers: a person assigns them, so the combiner is the backstop against two Surfaces sharing one.
+const withStation = (m, station) => ({...m, device:{...m.device, station}});
+test('combine refuses two different Surfaces that claim the same station number, naming both, and writes nothing',async()=>{
+ const root=await sandbox(), a=await archive(root,'a.zip',withStation(fixture(),7)), b=await archive(root,'b.zip',withStation(fixture('SYNTHETIC-device-B',2),7));
+ const out=path.join(root,'out'); const result=run(out,[a.file,b.file]);
+ assert.notEqual(result.status,0); assert.match(result.stderr,/station 7/i); assert.match(result.stderr,/SYNTHETIC-device-A/); assert.match(result.stderr,/SYNTHETIC-device-B/);
+ await assert.rejects(access(out));
+});
+test('combine accepts different stations, repeat exports of one Surface, and exports with no station (legacy)',async()=>{
+ const root=await sandbox(), a=await archive(root,'a.zip',withStation(fixture(),7)), b=await archive(root,'b.zip',withStation(fixture('SYNTHETIC-device-B',2),8)), c=await archive(root,'c.zip',fixture('SYNTHETIC-device-C',3));
+ assert.equal(run(path.join(root,'out'),[a.file,b.file,c.file]).status,0);
+});
+test('combine refuses a Surface whose station differs between two of its own exports',async()=>{
+ const root=await sandbox(), a=await archive(root,'a.zip',withStation(fixture(),7)), b=await archive(root,'b.zip',withStation(fixture('SYNTHETIC-device-A',2),9));
+ const result=run(path.join(root,'out'),[a.file,b.file]); assert.notEqual(result.status,0); assert.match(result.stderr,/station/i);
+});

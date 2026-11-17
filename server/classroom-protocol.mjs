@@ -80,12 +80,28 @@ export function readDevice(dataDir){
  const file=path.join(dataDir,'device.json');
  if(fs.existsSync(file)){
   let d;try{d=JSON.parse(fs.readFileSync(file,'utf8'));}catch{fail('Corrupt device identity; manual recovery required.');}
-  if(d?.schemaVersion!==1 || !uuid(d.deviceId) || typeof d.label!=='string' || !Number.isFinite(Date.parse(d.createdAt)))fail('Invalid device identity; manual recovery required.');
+  if(d?.schemaVersion!==1 || !uuid(d.deviceId) || typeof d.label!=='string' || !Number.isFinite(Date.parse(d.createdAt)) || (d.station!==undefined&&!validStation(d.station)))fail('Invalid device identity; manual recovery required.');
   return d;
  }
  if(fs.existsSync(path.join(dataDir,'classroom-experiments.json')) || fs.existsSync(path.join(dataDir,'classroom-participants.json')))fail('Device identity missing with classroom evidence; manual recovery required.');
  const d={schemaVersion:1,deviceId:crypto.randomUUID(),label:'',createdAt:new Date().toISOString()};
  fs.mkdirSync(dataDir,{recursive:true});fs.writeFileSync(file,JSON.stringify(d,null,2)+'\n',{flag:'wx'});return d;
+}
+const validStation=n=>Number.isInteger(n)&&n>=1&&n<=99;
+// A station number (1-99) labels one Surface. It is set once, when the data folder is created, and never changes.
+export function ensureStation(dataDir,station){
+ if(!validStation(station))fail('Station must be a whole number from 1 to 99.',400);
+ const file=path.join(dataDir,'device.json');
+ if(!fs.existsSync(file)){
+  if(fs.existsSync(path.join(dataDir,'classroom-experiments.json'))||fs.existsSync(path.join(dataDir,'classroom-participants.json')))fail('Device identity missing with classroom evidence; manual recovery required.');
+  const d={schemaVersion:1,deviceId:crypto.randomUUID(),label:'',station,createdAt:new Date().toISOString()};
+  fs.mkdirSync(dataDir,{recursive:true});fs.writeFileSync(file,JSON.stringify(d,null,2)+'\n',{flag:'wx'});return d;
+ }
+ const d=readDevice(dataDir);
+ if(d.station===station)return d;
+ if(d.station!==undefined)fail(`This data folder belongs to station ${d.station}, not station ${station}. Use the matching folder or a new one.`);
+ if(fs.existsSync(path.join(dataDir,'classroom-experiments.json'))||fs.existsSync(path.join(dataDir,'classroom-participants.json')))fail('This data folder already has classroom records and no station; a station cannot be added now. Use a new data folder.');
+ const next={...d,station};writeClassroomJson(file,next);return next;
 }
 export function patchDevice(dataDir,body){
  if(!body || Object.keys(body).length!==1 || !Object.hasOwn(body,'label') || typeof body.label!=='string' || body.label.trim().length>120)fail('Only a device label of at most 120 characters may be changed.',400);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 export const CLASSROOM_PROTOCOL = 'classroom-between-subject-v1' as const;
-export interface SurfaceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string }
+export interface SurfaceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string; station?: number }
 export interface ClassroomSnapshot {
   schemaVersion: 1; deviceId: string; classroomId: string; classroomSessionId: string;
   assignedCondition: 'button' | 'threshold'; configurationId: string; configurationDigest: string; setupFingerprint: string;
@@ -45,6 +45,7 @@ export function OfflineSurfaceSetup({ pin, onDevice }: { pin: string; onDevice: 
     <p className="text-xs leading-5 text-slate-300">Each data folder has an independent, durable device identity. No Wi-Fi or automatic assignment synchronization is used.</p>
     <button type="button" disabled={busy} onClick={() => load()} className="w-full rounded-xl border border-cyan-200/40 px-3 py-2 text-xs text-cyan-100 disabled:opacity-40">Initialize / inspect this Surface</button>
     {device && <>
+      <p className="text-xs text-slate-400">Station</p><p aria-label="Surface station" className="text-2xl font-semibold text-white">{device.station === undefined ? 'Not set (older data folder)' : String(device.station).padStart(2, '0')}</p>
       <p className="text-xs text-slate-400">Immutable device ID</p><p aria-label="Surface device ID" className="break-all font-mono text-xs text-white">{device.deviceId}</p>
       {field('Researcher device label (optional)', <input aria-label="Researcher device label" value={label} maxLength={120} disabled={busy} onChange={e => setLabel(e.target.value)} className={inputClass} placeholder="Surface 01" />)}
       <button type="button" disabled={busy || label.trim() === device.label} onClick={() => load(label)} className="rounded-xl border border-white/20 px-3 py-2 text-xs disabled:opacity-40">Save device label</button>
