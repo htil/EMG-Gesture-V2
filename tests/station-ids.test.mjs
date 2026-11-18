@@ -63,3 +63,35 @@ test('the export manifest carries the station',async()=>{
  const text=res.buffer.toString('latin1');const m=text.match(/"device": (\{[^}]*\})/);
  assert.ok(m,'manifest device block found in the export');const device=JSON.parse(m[1]);assert.equal(device.station,7);assert.equal(device.deviceId,readDevice(r).deviceId);
 });
+
+// Repeated classroom sessions on one Surface share one participant roster, so uniqueness must hold across them.
+import crypto from 'node:crypto';
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const session = async (r, n) => (await call(r, 'POST', '/experiments', { name: 'S' + n, protocolVersion: 'classroom-between-subject-v1', classroomId: 'C' + n, classroomSessionId: 'C' + n + '-1', assignedCondition: n % 2 ? 'button' : 'threshold', capturesMin: 1, capturesMax: 1, obstacleCount: 2 })).body;
+test('IDs are unique across several classroom sessions on the same Surface', async () => {
+  const r = mk(); ensureStation(r, 7); const all = [];
+  for (let n = 1; n <= 4; n += 1) all.push(...await generate(r, await session(r, n), 150));
+  assert.equal(all.length, 600); assert.equal(new Set(all).size, 600);
+});
+test('a random draw that collides with an ID from an earlier session is rejected and redrawn, never reused', async () => {
+  const r = mk(); ensureStation(r, 7); const e1 = await session(r, 1); const [first] = await generate(r, e1, 1);
+  const asBytes = id => Buffer.from([...id.slice(2)].map(ch => ALPHABET.indexOf(ch)));
+  const real = crypto.randomBytes; let calls = 0;
+  crypto.randomBytes = n => (++calls === 1 ? asBytes(first) : real(n));
+  let e2; try { e2 = await session(r, 2); const [second] = await generate(r, e2, 1); assert.notEqual(second, first); assert.match(second, /^07[A-HJ-NP-Z2-9]{4}$/); assert.ok(calls >= 2, 'the colliding draw was seen and redrawn'); }
+  finally { crypto.randomBytes = real; }
+  const listed = [...(await call(r, 'GET', `/participants?experimentId=${e2.id}`)).body.participants, ...(await call(r, 'GET', `/participants?experimentId=${e1.id}`)).body.participants].map(p => p.id);
+  assert.equal(listed.length, 2); assert.equal(new Set(listed).size, 2);
+});
+test('legitimate resume: joining the same ID again keeps one participant and issues nothing new', async () => {
+  const r = mk(); ensureStation(r, 7); const e = await session(r, 1); const [id] = await generate(r, e, 1);
+  const before = (await call(r, 'GET', `/participants?experimentId=${e.id}`)).body.participants.length;
+  for (let i = 0; i < 3; i += 1) assert.equal((await call(r, 'POST', '/join', { id: i === 1 ? id.toLowerCase() : id }, false)).status, 200);
+  const after = (await call(r, 'GET', `/participants?experimentId=${e.id}`)).body.participants;
+  assert.equal(after.length, before); assert.equal(after.filter(p => p.id === id).length, 1);
+});
+test('the Surface keeps its station for later sessions and a second station can never issue the same ID', async () => {
+  const a = mk(), b = mk(); ensureStation(a, 7); ensureStation(b, 8);
+  const ids = [...await generate(a, await session(a, 1), 100), ...await generate(b, await session(b, 1), 100)];
+  assert.equal(new Set(ids).size, 200); assert.ok(ids.slice(0, 100).every(i => i.startsWith('07')) && ids.slice(100).every(i => i.startsWith('08')));
+});

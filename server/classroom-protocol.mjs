@@ -103,6 +103,8 @@ export function ensureStation(dataDir,station){
  if(fs.existsSync(path.join(dataDir,'classroom-experiments.json'))||fs.existsSync(path.join(dataDir,'classroom-participants.json')))fail('This data folder already has classroom records and no station; a station cannot be added now. Use a new data folder.');
  const next={...d,station};writeClassroomJson(file,next);return next;
 }
+// Read-only: never creates device.json. Returns null when this folder has no identity yet.
+export function peekDevice(dataDir){return fs.existsSync(path.join(dataDir,'device.json'))?readDevice(dataDir):null;}
 export function patchDevice(dataDir,body){
  if(!body || Object.keys(body).length!==1 || !Object.hasOwn(body,'label') || typeof body.label!=='string' || body.label.trim().length>120)fail('Only a device label of at most 120 characters may be changed.',400);
  const d={...readDevice(dataDir),label:body.label.trim()};writeClassroomJson(path.join(dataDir,'device.json'),d);return d;

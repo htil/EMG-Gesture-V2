@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {readDevice,patchDevice,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
+import {readDevice,peekDevice,patchDevice,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
 import { retainRunInstrumentation, retainOutcomeEvidence, retainCaptureTiming, evaluationHashes, serverSoftware, canonicalJson as instrumentationCanonical } from './classroom-instrumentation.mjs';
 import {readFinalization,writeFinalization,commitFinalization} from './finalization-journal.mjs';
 import {readAdvance,writeAdvance,commitAdvance} from './round-advance-journal.mjs';
@@ -1014,7 +1014,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       const route = `${method} ${pathname}`;
       if (route === 'GET /device' || route === 'PATCH /device') {
         requireAdmin(headers,state);
-        return {status:200,body:{device:method==='PATCH'?patchDevice(dataDir,body):readDevice(dataDir)}};
+        return {status:200,body:{device:method==='PATCH'?patchDevice(dataDir,body):searchParams.get('peek')==='1'?peekDevice(dataDir):readDevice(dataDir)}};
       }
 
       if (route === 'POST /auth') {

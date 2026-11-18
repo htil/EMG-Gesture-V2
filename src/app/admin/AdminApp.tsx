@@ -118,6 +118,10 @@ export default function AdminApp() {
   const [groupCode, setGroupCode] = useState('');
   const [generateCount, setGenerateCount] = useState(8);
   const [isTestParticipant, setIsTestParticipant] = useState(false);
+  // Classroom sessions make the researcher choose rehearsal vs. real study explicitly (no default), then confirm what gets locked.
+  const [participantType, setParticipantType] = useState<'test' | 'study' | null>(null);
+  const [confirmIssue, setConfirmIssue] = useState(false), [labelDirty, setLabelDirty] = useState(false);
+  useEffect(() => { setParticipantType(null); setConfirmIssue(false); }, [selectedId]);
   const [assignment, setAssignment] = useState<'balanced' | Assignment>('balanced');
   const [busy, setBusy] = useState(false);
   const [deviceIdentity, setDeviceIdentity] = useState<SurfaceIdentity | null>(null);
@@ -280,8 +284,8 @@ export default function AdminApp() {
 
       <main className="mx-auto grid max-w-7xl gap-5 px-4 py-6 lg:grid-cols-[280px_minmax(0,1fr)] md:px-6">
         <aside className="space-y-4">
-          <OfflineSurfaceSetup pin={pin} onDevice={setDeviceIdentity} />
-          <ClassroomSessionForm deviceReady={!!deviceIdentity} busy={busy} onCreate={async input => {
+          <OfflineSurfaceSetup pin={pin} onDevice={setDeviceIdentity} onDirtyChange={setLabelDirty} />
+          <ClassroomSessionForm deviceReady={!!deviceIdentity && !labelDirty} blockedReason={labelDirty ? 'Save or revert the device label first.' : 'Loading this Surface…'} busy={busy} onCreate={async input => {
             setBusy(true); setError(''); setNotice('');
             try {
               const created = await createExperiment(pin, input);
@@ -502,27 +506,59 @@ export default function AdminApp() {
                   </div>
                 </Field>}
                 {classroomProtocol && <p className="pb-3 text-xs text-cyan-100">Inherited method: {selected.classroom?.assignedCondition === 'button' ? 'Button Start' : 'Threshold Start'}</p>}
+                {classroomProtocol && <div role="group" aria-label="Participant type" className="pb-3">
+                  <p className="mb-1.5 text-xs text-slate-300">Participant type (required)</p>
+                  <div className="flex gap-2">
+                    {([['test', 'Rehearsal / test'], ['study', 'Real study']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={participantType === value} disabled={busy} onClick={() => { setParticipantType(value); setConfirmIssue(false); }} className={`rounded-xl border px-3 py-2.5 text-xs ${participantType === value ? 'border-amber-200/60 bg-amber-200/15 text-amber-100' : 'border-white/15 text-slate-300'}`}>{label}</button>)}
+                  </div>
+                  <p className="mt-1.5 text-xs text-slate-500">{participantType === 'test' ? 'Mock and debug controls; data is labeled test/demo.' : participantType === 'study' ? 'Uses the Ganglion; data is labeled as participant data.' : 'Choose one before generating IDs.'}</p>
+                </div>}
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void run(async () => {
-                    if (classroomProtocol && !selected.classroom) throw new Error('Classroom configuration is unavailable.');
-                    const created = await generateParticipants(pin, { experimentId: selected.id, count: generateCount, assignment: classroomProtocol ? selected.classroom!.assignedCondition : assignment, isTestParticipant, ...(!classroomProtocol ? { groupCode } : {}) });
-                    await refreshExperiments(pin, selected.id);
-                    await refreshParticipants(pin, selected.id);
-                    setNotice(`Created ${created.participants.length} ${isTestParticipant ? 'test/demo' : 'study'} IDs.`);
-                  })}
+                  disabled={busy || (classroomProtocol && (participantType === null || labelDirty))}
+                  onClick={() => {
+                    if (classroomProtocol) { setConfirmIssue(true); return; }
+                    void run(async () => {
+                      const created = await generateParticipants(pin, { experimentId: selected.id, count: generateCount, assignment, isTestParticipant, groupCode });
+                      await refreshExperiments(pin, selected.id);
+                      await refreshParticipants(pin, selected.id);
+                      setNotice(`Created ${created.participants.length} ${isTestParticipant ? 'test/demo' : 'study'} IDs.`);
+                    });
+                  }}
                   className="rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-slate-950 disabled:opacity-40"
                 >
                   Generate IDs
                 </button>
               </div>
 
+              {classroomProtocol && confirmIssue && selected.classroom && participantType && <section aria-label="Confirm ID issuance" className="mt-4 space-y-2 rounded-2xl border border-amber-200/40 bg-amber-200/[0.06] p-4 text-sm text-slate-100">
+                <p className="font-semibold text-amber-100">Confirm: generating IDs permanently locks this classroom configuration.</p>
+                <p>Station {deviceIdentity?.station === undefined ? 'not set' : String(deviceIdentity.station).padStart(2, '0')}{deviceIdentity?.label ? ` · ${deviceIdentity.label}` : ''}</p>
+                <p>Classroom {selected.classroom.classroomId} · Meeting {selected.classroom.classroomSessionId}</p>
+                <p>Method for every participant: {selected.classroom.assignedCondition === 'button' ? 'Button Start' : 'Threshold Start'}</p>
+                <p>Practice: {selected.classroom.counts.practiceExamplesPerGesture} examples per gesture · {selected.classroom.counts.practiceGameTrials} practice trials</p>
+                <p>Measured: {selected.classroom.counts.measuredExamplesPerGesture} examples per gesture · {selected.classroom.counts.measuredGameTrials} measured trials</p>
+                <p>Allocation: {generateCount} IDs · {participantType === 'test' ? 'Rehearsal / test (Mock and debug allowed; labeled test/demo)' : 'Real study (Ganglion; labeled participant data)'}</p>
+                <p className="text-xs text-slate-400">Setup fingerprint {selected.classroom.setupFingerprint}. Every Surface in this classroom must show the same fingerprint.</p>
+                <div className="flex gap-2 pt-1">
+                  <button type="button" disabled={busy} onClick={() => void run(async () => {
+                    const created = await generateParticipants(pin, { experimentId: selected.id, count: generateCount, assignment: selected.classroom!.assignedCondition, isTestParticipant: participantType === 'test' });
+                    setConfirmIssue(false);
+                    await refreshExperiments(pin, selected.id);
+                    await refreshParticipants(pin, selected.id);
+                    setNotice(`Created ${created.participants.length} ${participantType === 'test' ? 'test/demo' : 'study'} IDs.`);
+                  })} className="rounded-xl bg-amber-200 px-4 py-2.5 text-xs font-semibold text-slate-950 disabled:opacity-40">Confirm and generate IDs</button>
+                  <button type="button" disabled={busy} onClick={() => setConfirmIssue(false)} className="rounded-xl border border-white/20 px-4 py-2.5 text-xs">Cancel</button>
+                </div>
+              </section>}
+
+              {!classroomProtocol && <>
               <label className="mt-4 flex items-center gap-3 text-sm text-slate-200">
                 <input type="checkbox" checked={isTestParticipant} disabled={busy} onChange={(event) => setIsTestParticipant(event.target.checked)} className="h-4 w-4 accent-amber-200" />
                 Test/demo participants (Mock and debug controls)
               </label>
               <p className="mt-2 text-xs leading-5 text-slate-500">Unchecked creates study participants using Ganglion. This choice applies only to newly generated IDs; existing IDs and resets keep their original type. Exports label test/demo data separately.</p>
+              </>}
 
               {saveAlerts.length > 0 && (
                 <div className="mt-4 space-y-2">

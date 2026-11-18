@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire, Module } from 'node:module';
 import { build } from 'esbuild';
 import { dispatchStudyRequest } from '../server/study-api.mjs';
+import { ensureStation } from '../server/classroom-protocol.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const text = n => typeof n === 'string' ? n : (n?.children ?? []).map(text).join('');
 process.env.EMG_ADMIN_PIN = '314159'; // Synthetic, disposable fixture only.
@@ -15,6 +16,7 @@ async function mountedAdmin(t) {
   const data = fs.mkdtempSync(path.join(parent, 'classroom-admin-'));
   const call = (method, pathname, body = {}) => dispatchStudyRequest(data, { method, pathname, searchParams: new URLSearchParams(), headers: { 'x-admin-pin': '314159' }, body });
   const legacy = await call('POST', '/experiments', { protocolVersion: 'legacy-fixed-v1', name: 'Preserved legacy study', repetitions: 1, capturesMin: 1, capturesMax: 1, obstacleCount: 2, notes: '' }); assert.equal(legacy.status, 201);
+  ensureStation(data, 7); // what `pilot.mjs --station 7` does before the admin ever loads
   const before = fs.readFileSync(path.join(data, 'experiments.csv'));
   const require = createRequire(import.meta.url), React = require('react'), { act, create } = require('react-test-renderer');
   const old = Object.fromEntries(['window', 'localStorage', 'sessionStorage', 'fetch'].map(k => [k, globalThis[k]]));
@@ -37,19 +39,22 @@ async function mountedAdmin(t) {
   const change = (label, value) => settle(() => { const input = byLabel(label); assert.ok(input, label); input.props.onChange({ target: { value } }); });
   const click = label => settle(() => { const button = renderer.root.findAllByType('button').find(n => text(n) === label); assert.ok(button, label); return button.props.onClick(); });
   const createClass = async () => {
-    await click('Initialize / inspect this Surface');
+    assert.ok(byLabel('Surface station'), 'Surface information loads on sign-in without an extra click');
     await change('New classroom session name', 'Offline classroom test'); await change('New classroom ID', 'CLASS-ALPHA');
     await change('New classroom session ID', 'MEETING-ONE'); await change('New classroom assigned condition', 'threshold');
     await change('New measured examples per gesture', '4'); await change('New measured game trials', '8');
     await settle(() => { const form = byLabel('Create offline classroom session'); assert.ok(form); return form.props.onSubmit({ preventDefault() {} }); });
   };
-  return { data, call, before, requests, renderer, byLabel, change, click, createClass, settle };
+  const generate = async (type = 'Rehearsal / test') => { await click(type); await click('Generate IDs'); await click('Confirm and generate IDs'); };
+  return { data, call, before, generate, requests, renderer, byLabel, change, click, createClass, settle };
 }
 
 test('researcher creates an offline classroom with explicit Surface identity and exact configurable counts through the actual admin', async t => {
   const a = await mountedAdmin(t);
   assert.ok(a.byLabel('Offline Surface setup'), 'offline setup must be explicit without changing legacy records merely by viewing admin');
-  assert.equal(a.requests.some(r => r.pathname === '/api/study/device'), false, 'legacy admin view does not silently initialize metadata');
+  assert.equal(a.requests.some(r => r.pathname === '/api/study/device' && r.method === 'GET'), true, 'Surface information is loaded automatically on sign-in');
+  assert.equal(a.requests.some(r => r.method !== 'GET' && r.pathname === '/api/study/device'), false, 'auto-load only reads');
+  assert.equal(a.renderer.root.findAllByType('button').some(n => text(n) === 'Initialize / inspect this Surface'), false, 'no manual initialization click remains');
   await a.createClass();
   const response = await a.call('GET', '/experiments'), created = response.body.experiments.find(e => e.protocolVersion === 'classroom-between-subject-v1');
   assert.ok(created, text(a.renderer.toJSON()));
@@ -69,11 +74,11 @@ test('classroom admin saves counts before issuance, inherits one condition for e
   let experiments = (await a.call('GET', '/experiments')).body.experiments;
   let current = experiments.find(e => e.protocolVersion === 'classroom-between-subject-v1');
   assert.equal(current.capturesMin, 5); assert.equal(current.capturesMax, 5); assert.equal(current.obstacleCount, 12);
-  await a.click('Generate IDs');
+  await a.generate();
   // Use the actual dispatcher query shape rather than fabricating a roster.
   const listed = await dispatchStudyRequest(a.data, { method: 'GET', pathname: '/participants', searchParams: new URLSearchParams({ experimentId: current.id }), headers: { 'x-admin-pin': '314159' }, body: {} });
   assert.equal(listed.status, 200); assert.equal(listed.body.participants.length, 8, text(a.renderer.toJSON()));
-  assert.ok(listed.body.participants.every(p => p.condition === 'threshold' && /^P[0-9A-F]{32}$/.test(p.id)));
+  assert.ok(listed.body.participants.every(p => p.condition === 'threshold' && /^07[A-HJ-NP-Z2-9]{4}$/.test(p.id)));
   assert.equal(new Set(listed.body.participants.map(p => p.id)).size, listed.body.participants.length);
   assert.equal(a.byLabel('Measured examples per gesture').props.disabled, true);
   assert.equal(a.byLabel('Measured game trials').props.disabled, true);
@@ -82,4 +87,69 @@ test('classroom admin saves counts before issuance, inherits one condition for e
   assert.equal(a.renderer.root.findAll(n => n.type === 'select-fixture' && String(n.props.label).startsWith('Assignment for ')).length, 0);
   for (const participant of listed.body.participants) assert.match(text(a.byLabel('Inherited assignment for ' + participant.id)), /Threshold Start/);
   assert.deepEqual(fs.readFileSync(path.join(a.data, 'experiments.csv')), a.before);
+});
+
+test('Generate IDs needs an explicit rehearsal/real choice and a confirmation showing everything that gets locked', async t => {
+  const a = await mountedAdmin(t); await a.createClass();
+  const generateButton = () => a.renderer.root.findAllByType('button').find(n => text(n) === 'Generate IDs');
+  assert.equal(generateButton().props.disabled, true, 'no participant type chosen yet, so issuance is blocked');
+  await a.click('Real study');
+  assert.equal(generateButton().props.disabled, false);
+  await a.click('Generate IDs');
+  const summary = text(a.byLabel('Confirm ID issuance'));
+  for (const expected of ['CLASS-ALPHA', 'MEETING-ONE', 'Threshold Start', 'Station', 'Practice: 2 examples', 'Measured: 4 examples', '6 practice trials', '8 measured trials', '8 IDs', 'Real study']) assert.ok(summary.includes(expected), `${expected} :: ${summary}`);
+  assert.equal(a.requests.some(r => r.pathname === '/api/study/participants/generate'), false, 'nothing is issued until confirmed');
+  await a.click('Cancel');
+  assert.equal(a.requests.some(r => r.pathname === '/api/study/participants/generate'), false, 'cancel issues nothing');
+  assert.equal(a.byLabel('Measured examples per gesture').props.disabled, false, 'cancel leaves the configuration unlocked');
+  await a.click('Generate IDs'); await a.click('Confirm and generate IDs');
+  const issued = a.requests.filter(r => r.pathname === '/api/study/participants/generate');
+  assert.equal(issued.length, 1); assert.equal(issued[0].body.isTestParticipant, false, 'Real study is never labeled as test data');
+  assert.equal(a.byLabel('Measured examples per gesture').props.disabled, true);
+});
+test('choosing Rehearsal / test sends isTestParticipant true for the generated IDs', async t => {
+  const a = await mountedAdmin(t); await a.createClass(); await a.generate('Rehearsal / test');
+  const issued = a.requests.filter(r => r.pathname === '/api/study/participants/generate');
+  assert.equal(issued.length, 1); assert.equal(issued[0].body.isTestParticipant, true);
+});
+test('an unsaved device label also blocks ID issuance', async t => {
+  const a = await mountedAdmin(t); await a.createClass(); await a.click('Real study');
+  const gen = () => a.renderer.root.findAllByType('button').find(n => text(n) === 'Generate IDs');
+  assert.equal(gen().props.disabled, false);
+  await a.change('Researcher device label', 'HTIL 9'); assert.equal(gen().props.disabled, true);
+  await a.click('Revert label'); assert.equal(gen().props.disabled, false);
+});
+test('the participant type must be chosen again for a different experiment', async t => {
+  const a = await mountedAdmin(t); await a.createClass(); await a.click('Real study');
+  await a.settle(() => a.renderer.root.findAllByType('button').find(n => text(n).includes('Preserved legacy study')).props.onClick());
+  await a.settle(() => a.renderer.root.findAllByType('button').find(n => text(n).includes('Offline classroom test')).props.onClick());
+  assert.equal(a.renderer.root.findAllByType('button').find(n => text(n) === 'Generate IDs').props.disabled, true);
+});
+test('an unsaved device label blocks classroom creation until saved or reverted, and saving is explicit', async t => {
+  const a = await mountedAdmin(t);
+  const createButton = () => a.renderer.root.findAllByType('button').find(n => text(n) === 'Create classroom session');
+  const saveButton = () => a.renderer.root.findAllByType('button').find(n => text(n) === 'Save device label');
+  assert.equal(saveButton().props.disabled, true, 'nothing to save yet');
+  await a.change('Researcher device label', 'HTIL 2');
+  assert.match(text(a.byLabel('Offline Surface setup')), /Unsaved label/);
+  assert.equal(saveButton().props.disabled, false);
+  assert.equal(createButton().props.disabled, true, 'cannot leave setup with an unsaved label');
+  assert.match(text(a.renderer.toJSON()), /Save or revert the device label/);
+  await a.click('Save device label');
+  assert.doesNotMatch(text(a.byLabel('Offline Surface setup')), /Unsaved label/);
+  assert.match(text(a.byLabel('Offline Surface setup')), /Label saved/);
+  assert.equal((await a.call('GET', '/device')).body.device.label, 'HTIL 2');
+  assert.equal(createButton().props.disabled, false);
+  await a.change('Researcher device label', 'edited again');
+  assert.equal(createButton().props.disabled, true);
+  await a.click('Revert label');
+  assert.equal(createButton().props.disabled, false); assert.equal(a.byLabel('Researcher device label').props.value, 'HTIL 2');
+});
+
+test('admin sign-in only reads: a data folder with no Surface identity is not given one until the researcher asks', async t => {
+  const a = await mountedAdmin(t);
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'peek-')); t.after(() => fs.rmSync(fresh, { recursive: true, force: true }));
+  const peek = await dispatchStudyRequest(fresh, { method: 'GET', pathname: '/device', searchParams: new URLSearchParams({ peek: '1' }), headers: { 'x-admin-pin': '314159' }, body: {} });
+  assert.equal(peek.status, 200); assert.equal(peek.body.device, null); assert.equal(fs.existsSync(path.join(fresh, 'device.json')), false, 'peek never creates device.json');
+  assert.equal(a.requests.filter(r => r.pathname === '/api/study/device').every(r => r.method === 'GET'), true);
 });
