@@ -37,7 +37,16 @@ const aText=await text();
 res.duringOutage={failedPosts:failing.hits,queue:await queue(),banner:(aText.match(/(not saving|could not be saved|waiting to save|save[^|]{0,80})/i)||[''])[0],captureEnabled:await (async()=>{const cb=p.getByRole('button',{name:/^Capture/}).first();return await cb.count()?await cb.isEnabled():null;})()};
 console.log(el(),'A during outage',JSON.stringify(res.duringOutage));await p.screenshot({path:OUT+'/turnover-1-A-outage.png',fullPage:true});
 // researcher presses Leave, then starts Student B
-await tc('Leave',true);await p.waitForTimeout(2500);
+res.warningBanner=await p.getByRole('alert',{name:'Recordings not saved yet'}).count()>0;res.warningText=res.warningBanner?(await p.getByRole('alert',{name:'Recordings not saved yet'}).innerText()).replace(/\s+/g,' '):'';
+await p.screenshot({path:OUT+'/turnover-1b-A-warning.png',fullPage:false});
+console.log(el(),'warning banner on A:',res.warningBanner,'|',res.warningText.slice(0,200));
+const qBefore=JSON.stringify(await queue());
+await tc('Leave',true);await p.waitForTimeout(800);
+res.leaveAsked=await p.getByRole('alertdialog',{name:'Leave with unsaved recordings'}).count()>0;res.stillOnSession=/\/session/.test(p.url());res.queueAfterLeaveClick=JSON.stringify(await queue())===qBefore;
+console.log(el(),'Leave asked first:',res.leaveAsked,'| still on session:',res.stillOnSession,'| queue unchanged:',res.queueAfterLeaveClick);
+await p.screenshot({path:OUT+'/turnover-1c-A-leave-confirm.png',fullPage:false});
+await tc('Stay',true);await p.waitForTimeout(500);res.stayKept=/\/session/.test(p.url());
+await tc('Leave',true);await p.waitForTimeout(500);await tc('Leave anyway',true);await p.waitForTimeout(2500);
 res.afterLeaveUrl=p.url();res.afterLeaveQueue=await queue();console.log(el(),'after Leave:',p.url(),JSON.stringify(res.afterLeaveQueue));
 await enter(B);const gate=await text();
 res.gate={onGate:/Continue/.test(gate)&&!/Round 1/.test(gate),url:p.url(),banner:/Earlier recordings are blocking entry/.test(gate),text:(gate.match(/Earlier recordings[^|]*(\|[^|]*){0,3}/)||[''])[0].slice(0,400),queue:await queue()};

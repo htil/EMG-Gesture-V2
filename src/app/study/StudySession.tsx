@@ -49,7 +49,9 @@ import {
   makeEvent,
   recordCollection as recordMeasuredCollection,
   whenCollectionSaved,
+  subscribeCollectionStatus,
   type CollectionContext,
+  type CollectionStatus,
 } from './collection';
 import { DEFAULT_DIFFICULTY, registerGameRunListener, type StoredGameRun, type GameRunOwner } from './gameHandoff';
 import SampleGraphPanel from './SampleGraphPanel';
@@ -565,6 +567,19 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   const [notice, setNotice] = useState('Start the stream, then perform the gesture.');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  // Data-safety feedback only: shows the real state of the browser's save queue and never changes it.
+  const [queueStatus, setQueueStatus] = useState<CollectionStatus>({ pending: 0, error: '' });
+  const [queueStuck, setQueueStuck] = useState(false), [confirmLeave, setConfirmLeave] = useState(false);
+  useEffect(() => subscribeCollectionStatus(setQueueStatus), []);
+  useEffect(() => {
+    // A queue that is briefly non-empty after each capture is normal; warn when it has not drained for a few seconds, or immediately on an error.
+    if (queueStatus.pending === 0 && !queueStatus.error) { setQueueStuck(false); return; }
+    if (queueStatus.error) { setQueueStuck(true); return; }
+    const timer = window.setTimeout(() => setQueueStuck(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [queueStatus.pending, queueStatus.error]);
+  const unsavedWarning = (queueStatus.pending > 0 || !!queueStatus.error) && (queueStuck || !!queueStatus.error);
+  useEffect(() => { if (!unsavedWarning) setConfirmLeave(false); }, [unsavedWarning]);
   const [practiceStorageError,setPracticeStorageError]=useState('');
   useEffect(()=>{
     if(!rehearsal||practiceArchive.current?.rest.flowVersion!==5) return;
@@ -1863,12 +1878,28 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
               <span className={`h-2 w-2 rounded-full ${isStreaming ? 'bg-emerald-300' : 'bg-slate-600'}`} />
               {isStreaming ? (signalMode === 'live' ? liveDeviceName ?? 'Device live' : 'Mock live') : 'Stream idle'}
             </span>
-            <button type="button" onClick={() => void leave()} className="rounded-xl border border-white/25 px-3 py-2 text-xs text-slate-400 hover:text-white">
+            <button type="button" onClick={() => { if (unsavedWarning) setConfirmLeave(true); else void leave(); }} className="rounded-xl border border-white/25 px-3 py-2 text-xs text-slate-400 hover:text-white">
               Leave
             </button>
           </div>
         </div>
       </header>
+      {unsavedWarning && <section role="alert" aria-label="Recordings not saved yet" className="relative z-30 mx-auto max-w-6xl px-4 pt-3 md:px-6">
+        <div className="rounded-2xl border border-rose-300/50 bg-rose-500/15 px-4 py-3 text-sm text-rose-100">
+          <p className="font-semibold">{queueStatus.pending} recording record(s) are NOT saved yet.</p>
+          <p className="mt-1">{queueStatus.error ? `Saving is failing: ${queueStatus.error} ` : 'Saving is waiting for the server. '}Do not hand over to the next student or close this browser window. The recordings are kept in this browser and will keep retrying.</p>
+        </div>
+      </section>}
+      {confirmLeave && <section role="alertdialog" aria-label="Leave with unsaved recordings" className="relative z-30 mx-auto max-w-6xl px-4 pt-3 md:px-6">
+        <div className="rounded-2xl border border-amber-300/60 bg-amber-400/15 px-4 py-3 text-sm text-amber-100">
+          <p className="font-semibold">Leave with {queueStatus.pending} unsaved record(s)?</p>
+          <p className="mt-1">They stay queued in this browser and nothing is deleted, but the next participant cannot start until they are saved. Use the same browser window, and fix the connection first if you can.</p>
+          <div className="mt-3 flex gap-2">
+            <button type="button" onClick={() => setConfirmLeave(false)} className="rounded-xl bg-amber-200 px-4 py-2 text-xs font-semibold text-slate-950">Stay</button>
+            <button type="button" onClick={() => { setConfirmLeave(false); void leave(); }} className="rounded-xl border border-amber-200/50 px-4 py-2 text-xs">Leave anyway</button>
+          </div>
+        </div>
+      </section>}
 
       {pauseConfirmation && <ParticipantDialog role="alertdialog" label="Confirm stream pause" title="Pause stream?"
         cancelLabel="Cancel" cancelDisabled={confirmingPause} onCancel={() => setPauseConfirmation(false)}
