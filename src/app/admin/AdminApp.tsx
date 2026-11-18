@@ -9,7 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import DarkSelect from '../study/DarkSelect';
-import { ClassroomConfiguration, ClassroomSessionForm, OfflineSurfaceSetup, CLASSROOM_PROTOCOL, type SurfaceIdentity } from './ClassroomSetup';
+import { ClassroomConfiguration, ClassroomSessionForm, OfflineSurfaceSetup, CLASSROOM_PROTOCOL, displayId, isRehearsalSurface, type SurfaceIdentity } from './ClassroomSetup';
 import {
   clearAdminPin,
   createExperiment,
@@ -477,7 +477,7 @@ export default function AdminApp() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void copyText(participants.map((participant) => participant.id).join('\n'))}
+                  onClick={() => void copyText(participants.map((participant) => displayId(participant.id)).join('\n'))}
                   className="flex items-center gap-2 text-xs text-amber-100"
                 >
                   <ClipboardCopy className="h-3.5 w-3.5" /> Copy all IDs
@@ -509,9 +509,9 @@ export default function AdminApp() {
                 {classroomProtocol && <div role="group" aria-label="Participant type" className="pb-3">
                   <p className="mb-1.5 text-xs text-slate-300">Participant type (required)</p>
                   <div className="flex gap-2">
-                    {([['test', 'Rehearsal / test'], ['study', 'Real study']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={participantType === value} disabled={busy} onClick={() => { setParticipantType(value); setConfirmIssue(false); }} className={`rounded-xl border px-3 py-2.5 text-xs ${participantType === value ? 'border-amber-200/60 bg-amber-200/15 text-amber-100' : 'border-white/15 text-slate-300'}`}>{label}</button>)}
+                    {([['test', 'Rehearsal / test'], ['study', 'Real study']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={participantType === value} disabled={busy || (deviceIdentity?.letter !== undefined && (isRehearsalSurface(deviceIdentity.letter) !== (value === 'test')))} onClick={() => { setParticipantType(value); setConfirmIssue(false); }} className={`rounded-xl border px-3 py-2.5 text-xs ${participantType === value ? 'border-amber-200/60 bg-amber-200/15 text-amber-100' : 'border-white/15 text-slate-300'}`}>{label}</button>)}
                   </div>
-                  <p className="mt-1.5 text-xs text-slate-500">{participantType === 'test' ? 'Mock and debug controls; data is labeled test/demo.' : participantType === 'study' ? 'Uses the Ganglion; data is labeled as participant data.' : 'Choose one before generating IDs.'}</p>
+                  <p className="mt-1.5 text-xs text-slate-500">{deviceIdentity?.letter !== undefined ? (isRehearsalSurface(deviceIdentity.letter) ? `Surface ${deviceIdentity.letter} is a rehearsal Surface (X–Z): test IDs only.` : `Surface ${deviceIdentity.letter} is a real-study Surface (A–W): real IDs only. Rehearse on a Surface set to X, Y or Z.`) + ' ' : ''}{participantType === 'test' ? 'Mock and debug controls; data is labeled test/demo.' : participantType === 'study' ? 'Uses the Ganglion; data is labeled as participant data.' : 'Choose one before generating IDs.'}</p>
                 </div>}
                 <button
                   type="button"
@@ -533,7 +533,7 @@ export default function AdminApp() {
 
               {classroomProtocol && confirmIssue && selected.classroom && participantType && <section aria-label="Confirm ID issuance" className="mt-4 space-y-2 rounded-2xl border border-amber-200/40 bg-amber-200/[0.06] p-4 text-sm text-slate-100">
                 <p className="font-semibold text-amber-100">Confirm: generating IDs permanently locks this classroom configuration.</p>
-                <p>Station {deviceIdentity?.station === undefined ? 'not set' : String(deviceIdentity.station).padStart(2, '0')}{deviceIdentity?.label ? ` · ${deviceIdentity.label}` : ''}</p>
+                <p>Surface {deviceIdentity?.letter ?? 'letter not set'}{deviceIdentity?.label ? ` · ${deviceIdentity.label}` : ''}</p>
                 <p>Classroom {selected.classroom.classroomId} · Meeting {selected.classroom.classroomSessionId}</p>
                 <p>Method for every participant: {selected.classroom.assignedCondition === 'button' ? 'Button Start' : 'Threshold Start'}</p>
                 <p>Practice: {selected.classroom.counts.practiceExamplesPerGesture} examples per gesture · {selected.classroom.counts.practiceGameTrials} practice trials</p>
@@ -586,7 +586,7 @@ export default function AdminApp() {
                   <tbody>
                     {participants.map((participant) => (
                       <tr key={participant.id} className="border-t border-white/8">
-                        <td className="py-3 font-mono tracking-wider text-white">{participant.id}{participant.groupCode && <span className="block text-xs text-slate-400">{participant.groupCode} / {participant.memberCode}</span>}</td>
+                        <td className="py-3 font-mono tracking-wider text-white">{displayId(participant.id)}{participant.groupCode && <span className="block text-xs text-slate-400">{participant.groupCode} / {participant.memberCode}</span>}</td>
                         <td className="py-3"><span className={`inline-block rounded-lg border px-2 py-1 text-xs ${participant.isTestParticipant === true ? 'border-amber-200/30 bg-amber-200/10 text-amber-100' : 'border-cyan-200/20 bg-cyan-200/5 text-cyan-100'}`}>{participant.isTestParticipant === true ? 'Test / demo' : 'Study / Ganglion'}</span></td>
                         <td className="py-3">
                           {participant.protocolVersion === CLASSROOM_PROTOCOL ? <p aria-label={`Inherited assignment for ${participant.id}`} className="w-36 text-xs text-cyan-100">{participant.condition === 'button' ? 'Button Start' : 'Threshold Start'}<span className="mt-1 block text-slate-400">Classroom inherited · no switching</span></p> : <div className={`w-36 ${participant.status !== 'assigned' || busy ? 'pointer-events-none opacity-60' : ''}`}>

@@ -8,7 +8,7 @@ import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 const M=process.env.EMG_APP_ROOT,PORT=5253,PIN='turnover-synthetic',DATA=process.env.EMG_E2E_DATA||'/tmp/emg-turnover-data',OUT=process.env.EMG_E2E_OUT||'/tmp';
 fs.rmSync(DATA,{recursive:true,force:true});fs.mkdirSync(DATA,{recursive:true});
-const srv=spawn(process.execPath,[M+'/scripts/pilot.mjs','--production','--data-dir',DATA,'--station','90','--host','127.0.0.1','--port',String(PORT)],{cwd:M,env:{...process.env,EMG_ADMIN_PIN:PIN},stdio:'ignore'});
+const srv=spawn(process.execPath,[M+'/scripts/pilot.mjs','--production','--data-dir',DATA,'--letter','X','--host','127.0.0.1','--port',String(PORT)],{cwd:M,env:{...process.env,EMG_ADMIN_PIN:PIN},stdio:'ignore'});
 for(let i=0;i<100;i++){try{if((await fetch(`http://127.0.0.1:${PORT}/`)).ok)break;}catch{}await new Promise(r=>setTimeout(r,200));}
 const api=async(m,u,b)=>(await fetch(`http://127.0.0.1:${PORT}/api/study`+u,{method:m,headers:{'content-type':'application/json','x-admin-pin':PIN},body:b?JSON.stringify(b):undefined})).json();
 const exp=(await api('POST','/experiments',{name:'Turnover',protocolVersion:'classroom-between-subject-v1',classroomId:'TO',classroomSessionId:'TO-1',assignedCondition:'button',capturesMin:6,capturesMax:6,obstacleCount:10})).id;

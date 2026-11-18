@@ -29,7 +29,7 @@ test('Surface-sized capture and review screens show interactive content without 
 }, async t => {
   const require = createRequire(import.meta.url), { chromium } = require(packagePath);
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'emg-layout-')), port = await freePort();
-  const server = spawn(process.execPath, [path.join(root, 'scripts', 'pilot.mjs'), '--production', '--data-dir', dataDir, '--station', '90', '--host', '127.0.0.1', '--port', String(port)],
+  const server = spawn(process.execPath, [path.join(root, 'scripts', 'pilot.mjs'), '--production', '--data-dir', dataDir, '--letter', 'X', '--host', '127.0.0.1', '--port', String(port)],
     { cwd: root, env: { ...process.env, EMG_ADMIN_PIN: PIN }, stdio: 'ignore' });
   const browser = await chromium.launch({ executablePath: process.env.EMG_CHROMIUM_PATH, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   t.after(async () => { await browser.close(); server.kill(); fs.rmSync(dataDir, { recursive: true, force: true }); });

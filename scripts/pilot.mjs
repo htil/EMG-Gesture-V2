@@ -4,9 +4,9 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const { values } = parseArgs({ options: { 'data-dir': { type: 'string' }, station: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' }, port: { type: 'string', default: '5215' }, production: { type: 'boolean', default: false }, smoke: { type: 'boolean', default: false }, help: { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { 'data-dir': { type: 'string' }, letter: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' }, port: { type: 'string', default: '5215' }, production: { type: 'boolean', default: false }, smoke: { type: 'boolean', default: false }, help: { type: 'boolean', default: false } } });
 if (values.help) {
-  console.log('Persistent pilot server: --data-dir <external folder> [--production] [--host 127.0.0.1] [--port 5215] [--smoke] --station <1-99> (required the first time a data folder is used; it labels this Surface and never changes). Run npm run build before --production (minified production preview); otherwise serves development mode. Records are not deleted on shutdown. This is NOT disposable review mode. Physical/participant-process readiness must be verified separately.');
+  console.log('Persistent pilot server: --data-dir <external folder> [--production] [--host 127.0.0.1] [--port 5215] [--smoke] --letter <A-Z> (required the first time a data folder is used; it labels this Surface and never changes; X, Y, Z are rehearsal Surfaces). Run npm run build before --production (minified production preview); otherwise serves development mode. Records are not deleted on shutdown. This is NOT disposable review mode. Physical/participant-process readiness must be verified separately.');
 } else {
   let server;
   let closing = false;
@@ -46,17 +46,17 @@ if (values.help) {
       probe.listen(0, '127.0.0.1', () => { const selected = probe.address().port; probe.close(() => resolve(selected)); });
     });
     fs.mkdirSync(data, { recursive: true });
-    // Every Surface needs a station number so participant IDs can be short and still never collide across Surfaces.
+    // Every Surface needs a letter so participant IDs (A-01 ...) are short and never collide across Surfaces.
     {
-      const { ensureStation, readDevice } = await import('../server/classroom-protocol.mjs');
-      const known = fs.existsSync(path.join(data, 'device.json')) ? readDevice(data).station : undefined;
-      if (values.station !== undefined) {
-        if (!/^\d{1,2}$/.test(values.station)) throw new Error('--station must be a whole number from 1 to 99.');
-        ensureStation(data, Number(values.station));
+      const { ensureSurfaceLetter, readDevice } = await import('../server/classroom-protocol.mjs');
+      const known = fs.existsSync(path.join(data, 'device.json')) ? readDevice(data).letter : undefined;
+      if (values.letter !== undefined) {
+        if (!/^[A-Z]$/.test(values.letter)) throw new Error('--letter must be a single capital letter from A to Z.');
+        ensureSurfaceLetter(data, values.letter);
       } else if (known === undefined) {
-        throw new Error('A station number is required for this data folder: add --station <1-99> (the number on this Surface\'s sticker).');
+        throw new Error('A Surface letter is required for this data folder: add --letter <A-Z> (the letter on this Surface\'s sticker).');
       }
-      console.log('Station ' + String(readDevice(data).station).padStart(2, '0'));
+      console.log('Surface ' + readDevice(data).letter);
     }
     if (values.production && !fs.existsSync(path.join(root, 'dist', 'index.html'))) throw new Error('Production build missing. Run npm run build before launching --production.');
     const { createServer, preview, loadConfigFromFile } = await import('vite');

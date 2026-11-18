@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
+// Letters X, Y and Z are rehearsal Surfaces; A-W are real-study Surfaces. IDs are stored as A07 and shown as A-07.
+export const isRehearsalSurface = (letter?: string) => letter === 'X' || letter === 'Y' || letter === 'Z';
+export const displayId = (id: string) => /^[A-Z]\d{2}$/.test(id) ? `${id[0]}-${id.slice(1)}` : id;
 export const CLASSROOM_PROTOCOL = 'classroom-between-subject-v1' as const;
-export interface SurfaceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string; station?: number }
+export interface SurfaceIdentity { schemaVersion: 1; deviceId: string; label: string; createdAt: string; letter?: string }
 export interface ClassroomSnapshot {
   schemaVersion: 1; deviceId: string; classroomId: string; classroomSessionId: string;
   assignedCondition: 'button' | 'threshold'; configurationId: string; configurationDigest: string; setupFingerprint: string;
@@ -56,10 +59,10 @@ export function OfflineSurfaceSetup({ pin, onDevice, onDirtyChange }: { pin: str
     <h2 className="text-sm font-semibold text-cyan-100">Offline Surface setup</h2>
     <p className="text-xs leading-5 text-slate-300">Each data folder has an independent, durable device identity. No Wi-Fi or automatic assignment synchronization is used.</p>
     {!device && !error && !missing && <p className="text-xs text-slate-400">Loading this Surface…</p>}
-    {missing && <><p className="text-xs text-amber-200">This data folder has no Surface identity yet. Launching with --station creates one automatically; otherwise create it here.</p><button type="button" disabled={busy} onClick={() => load()} className="w-full rounded-xl border border-cyan-200/40 px-3 py-2 text-xs text-cyan-100 disabled:opacity-40">Create Surface identity</button></>}
+    {missing && <><p className="text-xs text-amber-200">This data folder has no Surface identity yet. Launching with --letter creates one automatically; otherwise create it here.</p><button type="button" disabled={busy} onClick={() => load()} className="w-full rounded-xl border border-cyan-200/40 px-3 py-2 text-xs text-cyan-100 disabled:opacity-40">Create Surface identity</button></>}
     {error && <button type="button" disabled={busy} onClick={() => load(undefined, true)} className="w-full rounded-xl border border-cyan-200/40 px-3 py-2 text-xs text-cyan-100 disabled:opacity-40">Try again</button>}
     {device && <>
-      <p className="text-xs text-slate-400">Station</p><p aria-label="Surface station" className="text-2xl font-semibold text-white">{device.station === undefined ? 'Not set (older data folder)' : String(device.station).padStart(2, '0')}</p>
+      <p className="text-xs text-slate-400">Surface letter</p><p aria-label="Surface letter" className="text-2xl font-semibold text-white">{device.letter === undefined ? 'Not set (older data folder)' : `${device.letter}${isRehearsalSurface(device.letter) ? ' · rehearsal' : ''}`}</p>
       <p className="text-xs text-slate-400">Immutable device ID</p><p aria-label="Surface device ID" className="break-all font-mono text-xs text-white">{device.deviceId}</p>
       {field('Researcher device label (optional, e.g. the lab tag on the Surface)', <input aria-label="Researcher device label" value={label} maxLength={120} disabled={busy} onChange={e => { setLabel(e.target.value); setSaved(false); }} className={inputClass} placeholder="HTIL 2" />)}
       <div className="flex gap-2">

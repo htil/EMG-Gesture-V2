@@ -8,7 +8,7 @@ import fs from 'node:fs';import path from 'node:path';import crypto from 'node:c
 const M=process.env.EMG_APP_ROOT;
 const PORT=5251,PIN='e2e-defect2-synthetic',DATA=process.env.EMG_E2E_DATA||'/tmp/emg-e2e-data';
 fs.rmSync(DATA,{recursive:true,force:true});fs.mkdirSync(DATA,{recursive:true});
-let srv;const startServer=async()=>{srv=spawn(process.execPath,[M+'/scripts/pilot.mjs','--production','--data-dir',DATA,'--station','90','--host','127.0.0.1','--port',String(PORT)],{cwd:M,env:{...process.env,EMG_ADMIN_PIN:PIN},stdio:'ignore'});
+let srv;const startServer=async()=>{srv=spawn(process.execPath,[M+'/scripts/pilot.mjs','--production','--data-dir',DATA,'--letter','X','--host','127.0.0.1','--port',String(PORT)],{cwd:M,env:{...process.env,EMG_ADMIN_PIN:PIN},stdio:'ignore'});
   for(let i=0;i<100;i++){try{if((await fetch(`http://127.0.0.1:${PORT}/`)).ok)return;}catch{}await new Promise(r=>setTimeout(r,200));}throw new Error('server did not start');};
 const stopServer=async()=>{srv.kill();await new Promise(r=>setTimeout(r,1500));};
 const api=async(m,u,b)=>(await fetch(`http://127.0.0.1:${PORT}/api/study`+u,{method:m,headers:{'content-type':'application/json','x-admin-pin':PIN},body:b?JSON.stringify(b):undefined})).json();

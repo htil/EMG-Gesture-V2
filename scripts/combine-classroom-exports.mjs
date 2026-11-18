@@ -198,19 +198,19 @@ async function combine(out,inputs) {
  // Deterministic order: results must not depend on the order files were named on the command line.
  exports.sort((x,y)=>identity([x.deviceId,x.exportId])<identity([y.deviceId,y.exportId])?-1:1);
  // Independent Surfaces cannot synchronize, so disagreement is only detectable here.
- const seenExports=new Map(),classes=new Map(),stations=new Map(),deviceStation=new Map();
+ const seenExports=new Map(),classes=new Map(),letters=new Map(),deviceLetter=new Map();
  for(const e of exports){
   if(seenExports.has(e.exportId))fail(`Duplicate exportId ${e.exportId}: the same export was supplied twice (${seenExports.get(e.exportId)} and ${e.sourceFiles[0]}).`);
   seenExports.set(e.exportId,e.sourceFiles[0]);
-  // A station number labels one Surface. It is assigned by a person, so two devices sharing one (or one device changing it) is refused.
-  const station=e.manifest.device.station;
-  if(station!==undefined){
-   const prior=stations.get(station);
-   if(prior&&prior.deviceId!==e.deviceId)fail(`Station ${station} is claimed by two different Surfaces: device ${prior.deviceId} (${prior.file}) and device ${e.deviceId} (${e.sourceFiles[0]}). Give each Surface its own station number; do not combine until resolved.`);
-   stations.set(station,{deviceId:e.deviceId,file:e.sourceFiles[0]});
-   const own=deviceStation.get(e.deviceId);
-   if(own!==undefined&&own!==station)fail(`Device ${e.deviceId} reports station ${own} in one export and station ${station} in ${e.sourceFiles[0]}. A Surface's station never changes; do not combine until resolved.`);
-   deviceStation.set(e.deviceId,station);
+  // A Surface letter labels one Surface. It is assigned by a person, so two devices sharing one (or one device changing it) is refused.
+  const letter=e.manifest.device.letter;
+  if(letter!==undefined){
+   const prior=letters.get(letter);
+   if(prior&&prior.deviceId!==e.deviceId)fail(`Surface letter ${letter} is claimed by two different Surfaces: device ${prior.deviceId} (${prior.file}) and device ${e.deviceId} (${e.sourceFiles[0]}). Give each Surface its own letter; do not combine until resolved.`);
+   letters.set(letter,{deviceId:e.deviceId,file:e.sourceFiles[0]});
+   const own=deviceLetter.get(e.deviceId);
+   if(own!==undefined&&own!==letter)fail(`Device ${e.deviceId} reports letter ${own} in one export and letter ${letter} in ${e.sourceFiles[0]}. A Surface's letter never changes; do not combine until resolved.`);
+   deviceLetter.set(e.deviceId,letter);
   }
   for(const c of e.manifest.classrooms){
    const key=identity([c.classroomId,c.classroomSessionId]),prior=classes.get(key);

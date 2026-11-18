@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {readDevice,peekDevice,patchDevice,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
+import {readDevice,peekDevice,patchDevice,isRehearsalLetter,CLASSROOM_PROTOCOL,isClassroom,readClassroomTable,writeClassroomJson,createClassroomExperiment,validateClassroomConfig,balancedClassroomSequence,validateClassroomGame} from './classroom-protocol.mjs';
 import { retainRunInstrumentation, retainOutcomeEvidence, retainCaptureTiming, evaluationHashes, serverSoftware, canonicalJson as instrumentationCanonical } from './classroom-instrumentation.mjs';
 import {readFinalization,writeFinalization,commitFinalization} from './finalization-journal.mjs';
 import {readAdvance,writeAdvance,commitAdvance} from './round-advance-journal.mjs';
@@ -36,13 +36,19 @@ function randomId(length, prefix = '') {
   return value;
 }
 
+// Sequential IDs per Surface letter: A01, A02, ... (shown as A-01). The next number continues from the highest already issued on this
+// data folder, so repeat sessions never reuse an ID. Folders with no letter (older data) keep the long random IDs.
+const LETTER_ID_MAX=99;
+function nextLetterNumber(letter,participants){
+  const re=new RegExp('^'+letter+'(\\d{2})$');let max=0;
+  for(const p of participants){const m=re.exec(p.id);if(m)max=Math.max(max,Number(m[1]));}
+  return max+1;
+}
 function newClassroomParticipantId(device,participants){
-  // With a station: two-digit station + four unambiguous characters, unique within this data folder.
-  // Without one (legacy folders): the previous long random ID.
-  if(device.station===undefined)return 'P'+crypto.randomUUID().replaceAll('-','').toUpperCase();
-  const taken=new Set(participants.map(p=>p.id)),prefix=String(device.station).padStart(2,'0');
-  for(let attempt=0;attempt<1000;attempt+=1){const id=randomId(4,prefix);if(!taken.has(id))return id;}
-  throw Object.assign(new Error('Could not issue a unique participant ID.'),{status:500});
+  if(device.letter===undefined)return 'P'+crypto.randomUUID().replaceAll('-','').toUpperCase();
+  const n=nextLetterNumber(device.letter,participants);
+  if(n>LETTER_ID_MAX)throw Object.assign(new Error(`Surface ${device.letter} has used all ${LETTER_ID_MAX} participant numbers. Use a new data folder with a new letter.`),{status:409});
+  return device.letter+String(n).padStart(2,'0');
 }
 
 function parseCsv(text) {
@@ -1895,6 +1901,15 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
           if(body.assignment!==undefined&&body.assignment!==experiment.classroom.assignedCondition)conflict('Participants inherit classroom condition; balanced/individual assignment is forbidden.');
           if(body.isTestParticipant!==undefined&&typeof body.isTestParticipant!=='boolean')conflict('Invalid test participant flag.');
           const count=integerInRange(body.count,1,200,'ID count'),created=[];
+          {
+            const device=readDevice(dataDir),wantsTest=body.isTestParticipant===true;
+            if(device.letter!==undefined){
+              // Rehearsal Surfaces (X-Z) only issue test IDs; real Surfaces (A-W) only issue real IDs, so rehearsal can never be mistaken for study data.
+              if(isRehearsalLetter(device.letter)&&!wantsTest)conflict(`Surface ${device.letter} is a rehearsal Surface (X-Z) and can only issue test/demo IDs.`);
+              if(!isRehearsalLetter(device.letter)&&wantsTest)conflict(`Surface ${device.letter} is a real-study Surface; test/demo IDs need a rehearsal Surface (letter X, Y or Z).`);
+              if(nextLetterNumber(device.letter,state.participants)+count-1>LETTER_ID_MAX)conflict(`Surface ${device.letter} cannot issue ${count} more IDs (maximum ${LETTER_ID_MAX} per Surface).`);
+            }
+          }
           experiment.configurationLocked=true;experiment.lockedAt??=nowIso();saveExperiments(state.experiments);
           for(let i=0;i<count;i++){
             const p={id:newClassroomParticipantId(readDevice(dataDir),state.participants),experiment_id:experiment.id,protocol_version:CLASSROOM_PROTOCOL,condition_order:experiment.classroom.assignedCondition,frozen_settings:JSON.stringify(experiment),official_sequence:JSON.stringify(balancedClassroomSequence(experiment.classroom.counts.measuredGameTrials)),classroom:experiment.classroom,condition:experiment.classroom.assignedCondition,is_test_participant:String(body.isTestParticipant===true),generation:'1',status:'assigned',current_round:'1',created_at:nowIso()};
@@ -2245,7 +2260,7 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const device=readDevice(dataDir),classParticipants=mine.filter(isClassroom);
         const lineage={schemaVersion:1,participants:classParticipants.map(p=>({...presentParticipant(p,1),roundHistory:roundHistory(p)})),samples:samples.filter(s=>classParticipants.some(p=>p.id===s.participantId)),training:training.filter(s=>classParticipants.some(p=>p.id===s.participantId)),runs:runs.filter(s=>classParticipants.some(p=>p.id===s.participantId)),practice:practice.filter(s=>classParticipants.some(p=>p.id===s.participantId))};
         exportEntries.push({name:'classroom-lineage.json',data:JSON.stringify(lineage,null,2)});
-        const manifest={schemaVersion:1,exportId:crypto.randomUUID(),exportedAt:nowIso(),device:{deviceId:device.deviceId,label:device.label,...(device.station===undefined?{}:{station:device.station})},software:{server:serverSoftware()},classrooms:isClassroom(experiment)?[{protocolVersion:CLASSROOM_PROTOCOL,experimentId:experiment.id,...experiment.classroom}]:[],participants:classParticipants.map(p=>{
+        const manifest={schemaVersion:1,exportId:crypto.randomUUID(),exportedAt:nowIso(),device:{deviceId:device.deviceId,label:device.label,...(device.letter===undefined?{}:{letter:device.letter})},software:{server:serverSoftware()},classrooms:isClassroom(experiment)?[{protocolVersion:CLASSROOM_PROTOCOL,experimentId:experiment.id,...experiment.classroom}]:[],participants:classParticipants.map(p=>{
           const h=roundHistory(p),c=p.classroom;
           return {participantId:p.id,deviceId:c.deviceId,classroomId:c.classroomId,classroomSessionId:c.classroomSessionId,assignedCondition:c.assignedCondition,configurationId:c.configurationId,configurationDigest:c.configurationDigest,setupFingerprint:c.setupFingerprint,rounds:h.visits.map(({record:v})=>({round:v.visit,generation:v.generation,sessionId:v.sessionId,condition:v.condition,classroom:v.classroom,practice:v.practice,practiceSequence:v.practiceSequence,lock:v.lock,completedAt:v.completedAt??null}))};
         }),files:exportEntries.map(e=>({name:e.name,bytes:Buffer.byteLength(e.data),sha256:crypto.createHash('sha256').update(e.data).digest('hex')}))};

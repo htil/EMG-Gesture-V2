@@ -29,21 +29,25 @@ npm.cmd run build
 ## 2. One data folder per Surface (outside the checkout)
 
 ```powershell
-New-Item -ItemType Directory C:\EMGData\station-01   # station-02 on the second Surface, etc.
+New-Item -ItemType Directory C:\EMGData\surface-A   # surface-B on the second Surface, etc.
 ```
 
 Never reuse or copy a data folder between Surfaces: the folder holds that Surface's unique device ID. A folder that has had IDs issued must never be edited by hand.
 
-## 2a. Station numbers
+## 2a. Surface letters and participant IDs
 
-Each Surface gets a **station number from 1 to 99**, written on a sticker on the Surface (reserve 90-99 for rehearsal Surfaces by convention; the app does not enforce this). It is passed once with `--station N`, stored in that data folder's `device.json`, and can never change; launching the folder with a different number is refused, and a new folder with no `--station` is refused. Participant IDs are the two-digit station plus four unambiguous characters (e.g. `07K4F9`; typing `07-K4F9` or lower case also works). The combiner refuses to merge exports if two different Surfaces claim the same station. Lab asset tags (e.g. `HTIL 2`, `2025-040`) go in the optional device label, which is only for traceability. Older data folders with no station keep their long IDs.
+Each Surface gets a **letter**, written on a sticker on the Surface. It is passed once with `--letter X`, stored in that data folder's `device.json`, and can never change: launching the folder with a different letter is refused, and a new folder with no `--letter` is refused. **A-W are real-study Surfaces; X, Y and Z are rehearsal Surfaces.** A real Surface issues only real IDs and a rehearsal Surface only test IDs, so rehearsal data can never be mistaken for study data (rehearse on a Surface set to X, Y or Z, with its own data folder).
+
+Participant IDs are the letter plus a two-digit number, **A-01, A-02, ...** (stored as `A01`; typing `A01`, `a-01` or `A 01` all work). Generate up to 20 at once; numbering continues if you issue more later or create another classroom session on the same Surface (maximum 99 per Surface). Use the same code in Qualtrics. Because IDs are sequential, a typo such as A-07 for A-08 opens another unissued slot, not an error: **the researcher types the ID from the card and checks it against the screen.**
+
+A new class uses new letters and fresh data folders. The combiner refuses to merge exports if two different Surfaces claim the same letter. Lab asset tags (e.g. `HTIL 2`, `2025-040`) go in the optional device label, which is only for traceability. Older data folders with no letter keep their long IDs.
 
 ## 3. Launch (every session)
 
 ```powershell
 cd C:\EMG\app
 $env:EMG_ADMIN_PIN = [System.Net.NetworkCredential]::new('', (Read-Host 'Admin PIN' -AsSecureString)).Password   # hidden prompt; never typed into a file or this document
-npm.cmd run pilot -- --production --data-dir C:\EMGData\station-01 --station 1 --host 127.0.0.1 --port 5215
+npm.cmd run pilot -- --production --data-dir C:\EMGData\surface-A --letter A --host 127.0.0.1 --port 5215
 ```
 
 **About the PIN:** it is read only the *first* time a fresh data folder is started, and is then stored **in plaintext** in that folder's `settings.json`. Later launches ignore the environment variable. Treat every data folder as sensitive: never copy it to another Surface, share it, or attach it to a message. (If a launch fails with a PIN error on a *fresh* folder, set the variable and retry.)
