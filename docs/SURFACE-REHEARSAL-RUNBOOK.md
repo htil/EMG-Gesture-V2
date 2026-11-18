@@ -67,6 +67,16 @@ Production preview was loaded in real Chromium on Linux with no runtime errors. 
 
 You do **not** need to reload the page between participants on the same Surface. An automated test (a mounted-component fixture with a real server, **not** a real browser) runs two participants of different classes/conditions through one app instance and checks recordings, practice model, pending saves, attempt/session scope and assignments stay separate. Leave the app open, use **Leave**, then enter the next ID.
 
+### 5a. Handover check (required before every next participant)
+
+The save queue is stored in the browser profile and is shared by everyone who uses that browser. Unsent recordings from one participant stay there, in order, and are never discarded; the next participant's entry is blocked until they are saved. Before starting the next participant, the researcher confirms ALL of these for the previous participant:
+
+1. The session was **submitted** and shows "Session complete" (not just Leave).
+2. The save indicator shows **no pending saves** and there is **no recovery error or save warning**. Note that the participant screen itself does not warn while saves are failing; check the Admin page's save alerts for that participant too.
+3. Only then press Leave and enter the next ID.
+
+If entry shows **"Earlier recordings are blocking entry"**: stop. Do not clear browser storage, switch browsers or profiles, or delete files. Fix the connection, press **Retry saving and check ID**, and use section 6 if it does not clear. Use the **same browser profile** until the queue is empty; a different profile cannot see, and will not protect, the earlier participant's unsent recordings.
+
 ## 6. REJECTED-SAVE PROCEDURE (real collection)
 
 A save problem appears as **"Practice save issue — unresolved"** (with a **Retry saving practice** button), **"Round not saved"**, **"Checkpoint not saved"**, **"Practice skip not saved"**, **"Round transition not confirmed"**, or, on the ID-entry screen, **"Earlier recordings are waiting to save."** After three failed attempts the Admin screen may also show **"Study data for <ID> is still not saving."** (that alert is itself sent to the server, so it may not appear when the server is rejecting everything). Any of these means the server refused or could not store a record. The app keeps the record and refuses to skip it. Protect that.
@@ -126,6 +136,7 @@ Mark each with date/initials; record failures verbatim.
 - [ ] Resting calibration → practice (2 per gesture) → practice game (6 trials) → measured (6 per gesture) → official game (10 trials) → Submit
 - [ ] Practice-skip: researcher PIN + reason recorded; calibration still required
 - [ ] **Consecutive participants**: second test participant on the same Surface, no page reload; no data from the first appears
+- [ ] **Handover check (5a)**: before each next participant, the previous one is submitted with no pending saves or recovery errors (Admin shows no save alert). Drill once on disposable data: with the server stopped, record an example, press Leave, enter the next ID, and confirm "Earlier recordings are blocking entry"; restart the server, press Retry, and confirm the next participant enters and the first participant's records are saved once under their own ID
 - [ ] **Held official game** (fixed in `4d1cd6c`; verified only on a simulated signal, never on hardware): during the official game, cause a signal stall (disconnect the Ganglion). The game shows "Game held — reconnect, then redo resting setup". Reconnect, press **Redo resting setup**, record the 10 s rest, press **Resume same run**. Expect the run to continue and finish with no error banner. The official dataset and model stay locked throughout (a rest is the only record accepted after the lock). Record anything else verbatim.
 - [ ] **Ganglion reconnect**: unplug/disconnect mid-session; app asks to reconnect and redo resting setup; pending saves preserved; session continues without a full restart
 - [ ] Submit completes and shows saved
