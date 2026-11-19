@@ -54,6 +54,7 @@ import {
   type CollectionStatus,
 } from './collection';
 import { DEFAULT_DIFFICULTY, registerGameRunListener, type StoredGameRun, type GameRunOwner } from './gameHandoff';
+import { stageAfterGameHandoff } from './gameInterruption.mjs';
 import SampleGraphPanel from './SampleGraphPanel';
 import { INFERENCE_WINDOW_MS } from './evaluationProtocol.mjs';
 import { runInstrumentation } from './instrumentation';
@@ -1226,7 +1227,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
       return {
         ...previous,
         runs: [...previous.runs, run],
-        stage: handoff.completionStatus === 'incomplete' ? previous.stage : 'results',
+        stage: stageAfterGameHandoff(current.protocolVersion, previous.stage, handoff.completionStatus) as FlowStage,
         unlockedThrough: handoff.completionStatus === 'incomplete' ? previous.unlockedThrough : 'results',
       };
     });

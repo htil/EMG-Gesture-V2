@@ -30,10 +30,9 @@ export default function GameGuide({ body, centered = false, dock, target, nextDi
       }
       const margin = 12;
       const gap = 12;
-      let width = Math.min(420, window.innerWidth - margin * 2);
-      if (next.right + gap + width > window.innerWidth - margin && next.left - gap - width < margin) {
-        width = Math.min(960, window.innerWidth - margin * 2);
-      }
+      // Keep one card width. Expanding to the full viewport changed wrapping,
+      // changed panel height, and then moved the card away from its target.
+      const width = Math.min(420, window.innerWidth - margin * 2);
       const height = Math.min(panel.current?.getBoundingClientRect().height || 220, window.innerHeight - margin * 2);
       let left = next.left;
       let top = next.bottom + gap;
@@ -61,7 +60,6 @@ export default function GameGuide({ body, centered = false, dock, target, nextDi
     window.addEventListener('scroll', update, true);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(element);
-    if (panel.current) observer?.observe(panel.current);
     return () => {
       if (frame !== undefined) window.cancelAnimationFrame?.(frame);
       window.removeEventListener('resize', update);

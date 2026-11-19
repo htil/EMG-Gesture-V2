@@ -43,11 +43,14 @@ test('new official bypasses legacy tutorial and partial exit retains launch owne
 for(const patch of [{expectedTrialCount:undefined},{expectedTrialCount:3},{trialSequence:['wrist-up','wrist-down']},{streamReady:false},{predictWindow:undefined}])test('classroom launch fails closed '+JSON.stringify(patch),async t=>{
  const f=await fixture(t,patch);assert.equal(__classroom.mounts,0);assert.equal(f.runs.length,0);
 });
-test('classroom practice interruption holds same mount until a new rest token',async t=>{
- const f=await fixture(t);await f.update({streamReady:false,sourceEpoch:2,recoveryReady:false});assert.equal(__classroom.unmounts,0);assert.equal(f.options.isStreamReady(),false);assert.equal(f.runs.length,0);
- const resume=()=>f.renderer.root.findAllByType('button').find(n=>text(n)==='Resume same run');
- await f.update({streamReady:true,recoveryReady:true});assert.equal(resume().props.disabled,true);
- await f.update({recoveryToken:'new-rest'});assert.equal(resume().props.disabled,false);await f.settle(()=>resume().props.onClick());assert.equal(f.options.isStreamReady(),true);assert.equal(__classroom.mounts,1);
+test('classroom interruption records an incomplete run without participant-facing manual resume',async t=>{
+ const invalidated=[];const f=await fixture(t,{onRunInvalidated:reason=>invalidated.push(reason)});
+ await f.update({streamReady:false,sourceEpoch:2,recoveryReady:false});
+ await f.update({streamReady:false,sourceEpoch:3,recoveryReady:false});
+ assert.equal(f.runs.length,1);assert.equal(f.runs[0].completionStatus,'incomplete');assert.equal(f.runs[0].invalidationReason,'Source changed');
+ assert.deepEqual(invalidated,['Source changed']);
+ assert.equal(f.renderer.root.findAllByProps({'aria-label':'Game signal recovery'}).length,0);
+ assert.equal(f.renderer.root.findAllByType('button').some(n=>text(n)==='Resume same run'),false);
 });
 
 test('classroom completion requires ordered planned gestures, not merely the count',async t=>{

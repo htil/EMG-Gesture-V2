@@ -631,6 +631,19 @@ function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComple
 
   holdSourceRef.current = (reason) => {
     if (!launchedRef.current || sourceHeldRef.current || gameOverStartedRef.current) return;
+    if (classroom) {
+      // Classroom participants never manage an in-place game recovery. Stop the
+      // interrupted attempt immediately, retain its incomplete audit record,
+      // and let the parent return them to the ordinary reconnect/rest workflow.
+      invalidatedRef.current = reason;
+      sourceHeldRef.current = true;
+      gameOverStartedRef.current = true;
+      gameModuleRef.current?.holdForSourceRecovery();
+      // Notify first: finishRun publishes the incomplete handoff synchronously.
+      onRunInvalidated?.(reason);
+      finishRunRef.current(false);
+      return;
+    }
     openRecoveryPauseRef.current = { startedAt: Math.max(startedAtRef.current ?? Date.now(), Date.now()), reason };
     heldCalibrationRef.current = recoveryToken;
     sourceHeldRef.current = true;
