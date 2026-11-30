@@ -81,7 +81,10 @@ export async function restorePracticeAttempt(session: ClientSession, changed: ()
   if(!rest) return null;
   const checkpoint=loadPracticeCheckpoint(rest);
   const removed=new Set(records.filter(r=>r.kind==='removed').map(r=>r.referenceId));
-  const captures=records.filter(r=>r.kind==='capture'&&!removed.has(r.id));
+  // Captures still queued in this browser (their POST was cut off by the refresh/Back) are part of what the participant recorded.
+  const queued=durablePracticePending().filter(r=>r.attemptId===p.attemptId&&r.sessionId===session.sessionId&&!records.some(x=>x.id===r.id));
+  for(const r of queued) if(r.kind==='removed') removed.add(r.referenceId as string);
+  const captures=[...records,...queued].filter(r=>r.kind==='capture'&&!removed.has(r.id));
   const trials=captures.map((r,index)=>{
     const points=r.points,values=points.map(p=>p.value),peak=Math.max(0,...values.map(Math.abs));
     return {id:r.id,gestureId:String(r.gestureId),gestureName:String(r.gestureName??r.gestureId),pairIndex:index+1,

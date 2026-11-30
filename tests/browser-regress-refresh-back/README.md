@@ -10,3 +10,5 @@ so the no-GPU game watchdog does not trigger. Each prints `RESULT: PASS` or `RES
   restartable (the Researcher controls are locked during Practice). Before the fix: FAIL (Mock disabled, only Ganglion offered).
 - `regress_game_back.py PID` — browser Back during the practice game, then re-enter: the game screen is restored without a stream
   and its exit arrow must leave it. Before the fix: FAIL (arrow was a silent no-op).
+- `regress_unacked_capture.py PID [unsent|lostack]` — a practice capture whose POST was cut off by a refresh must still count after restore.
+  Timing-dependent: on the old build it failed 1 of 3 runs (`restored UI shows 3, participant recorded 4`), so a PASS alone is weak evidence.
