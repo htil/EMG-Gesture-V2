@@ -20,3 +20,11 @@ test('reconnect control does not weaken the lock', () => {
   assert.match(source, /disabled=\{!!recoveryError \|\| training \|\| datasetLocked\} onClick=\{\(\) => goTo\('capture'\)\}/, 'Back to capture must stay disabled while locked');
   assert.match(source, /if \(next === 'capture'\) return !datasetLocked;/, 'capture navigation must stay blocked while locked');
 });
+
+test('test/rehearsal IDs remember a Mock choice across refresh / Back (sessionStorage, test IDs only)', () => {
+  assert.match(source, /function rememberedTestSignalMode\(session: ClientSession \| null\): SignalSourceMode \{\s*if \(session\?\.isTestParticipant !== true\) return 'live';/,
+    'real participants must always start in live (Ganglion) mode');
+  assert.match(source, /useState<SignalSourceMode>\(\(\) => rememberedTestSignalMode\(loadClientSession\(\)\)\)/);
+  assert.match(source, /useEffect\(\(\) => \{ if \(signalMode === 'mock'\) void selectSignalSourceMode\('mock'\); \}, \[\]\);/);
+  assert.doesNotMatch(source, /localStorage\.setItem\(TEST_SIGNAL_MODE_KEY/, 'the remembered mode must not outlive the tab or enter durable study storage');
+});

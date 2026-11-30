@@ -6,3 +6,5 @@ so the no-GPU game watchdog does not trigger. Each prints `RESULT: PASS` or `RES
 
 - `regress_locked_review.py PID reload|back` — official model locked, refresh / Back + re-enter: the participant must be able to
   reconnect the stream, Play and reach Submit. Before the fix: FAIL (no stream control; Play and Back to capture disabled).
+- `regress_mock_after_reload.py PID` — test/rehearsal ID in Practice with the rest saved, then refresh: the Mock source must be
+  restartable (the Researcher controls are locked during Practice). Before the fix: FAIL (Mock disabled, only Ganglion offered).
