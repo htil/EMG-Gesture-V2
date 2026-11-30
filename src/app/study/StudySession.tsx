@@ -2257,6 +2257,15 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
               </section>
             )}
             {datasetLocked && <p className="text-sm text-amber-100">Official dataset locked. Review is read-only; replay cannot add examples or retrain the official model.</p>}
+            {/* After a refresh / Back the stream is idle but the locked dataset hides the capture screen (the only other place with a
+                stream control), so Play could never become enabled. Offer the same stream toggle here; it changes no data. */}
+            {datasetLocked && !streamReady && <section role="status" aria-label="Reconnect signal to play" className="rounded-2xl border border-amber-200/30 p-4 text-sm text-amber-100">
+              <p>The signal is not connected. Reconnect it to play. Your locked examples and model are kept.</p>
+              <button type="button" disabled={liveConnectionStatus === 'connecting' || (!!recoveryError && !isStreaming)} onClick={() => void toggleStream()} className="mt-3 rounded-xl bg-cyan-300 px-4 py-2.5 text-xs font-medium text-slate-950 disabled:opacity-50">
+                {signalMode === 'live' ? 'Connect device' : 'Start mock stream'}
+              </button>
+              <DismissibleNotice summary="Connection problem" message={liveConnectionStatus === 'error' ? liveConnectionMessage : ''} className="mt-3" />
+            </section>}
             {modelState && <ModelStatusNote state={modelState} />}
             <div className="flex flex-wrap gap-2">
               {quotas.map((row) => (

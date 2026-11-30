@@ -1,0 +1,8 @@
+# Refresh / Back recovery — browser regressions
+
+Python Playwright scripts (need Chromium, a built app served on EMG_BASE, a rehearsal/test ID, and the harness in
+`/workspace/EMG-Robustness-20261129/scripts/` — `matrix.py`, `flow.py`, `rob.py`, `common.py`). They use a paused Playwright clock
+so the no-GPU game watchdog does not trigger. Each prints `RESULT: PASS` or `RESULT: FAIL <reason>`.
+
+- `regress_locked_review.py PID reload|back` — official model locked, refresh / Back + re-enter: the participant must be able to
+  reconnect the stream, Play and reach Submit. Before the fix: FAIL (no stream control; Play and Back to capture disabled).
