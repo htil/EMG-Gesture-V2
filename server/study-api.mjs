@@ -796,7 +796,9 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
       const v=protocolState(participant),entries=readCriticalArchive(path.join(collectionDir(sessionsDir,participant.id,v.sessionId),'practice'),'Practice').map(({record})=>record);
       // Each record is revalidated against the records that existed when it was saved, in creation order. Validating an early
       // training/game/review record against the FINAL archive wrongly rejects it once the participant has deleted and re-recorded examples.
-      const chronological=[...entries].sort((a,b)=>(Number(a.createdAt)||0)-(Number(b.createdAt)||0));
+      // Equal timestamps (same millisecond, or synthetic fixtures) fall back to the order in which the flow can create the kinds.
+      const rank={rest:0,capture:1,event:1,removed:2,reviewed:3,training:4,game:5,completed:6};
+      const chronological=[...entries].sort((a,b)=>(Number(a.createdAt)||0)-(Number(b.createdAt)||0)||(rank[a.kind]??7)-(rank[b.kind]??7));
       for(const entry of entries){
         if(entry.attemptId!==v.practice?.attemptId)conflict('Archived Practice attempt conflict.');
         const sanitized={...sanitizePracticeRecord(entry,{...participant,status:'in_progress'},chronological.slice(0,chronological.indexOf(entry)),{practiceSequence:v.practiceSequence}),isTestParticipant:isTestParticipant(participant)};
