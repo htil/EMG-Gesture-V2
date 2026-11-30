@@ -865,7 +865,9 @@ function GameRun(props: GameScreenProps & { tutorial?: boolean; onTutorialComple
       {tutorial && !tutorialComplete && tutorialBeat === 'intro' && tutorialIntroStep === 'track' && <TrackGuideArrows points={trackArrowPoints} />}
       <button
         type="button"
-        onClick={() => fixedProtocol ? finishRun() : onExit()}
+        // A fixed-protocol run that never launched (e.g. the game screen restored after Back/refresh without a ready model or stream)
+        // has nothing to finish; finishRun() would be a silent no-op, so the exit control just leaves.
+        onClick={() => fixedProtocol && launchedRef.current ? finishRun() : onExit()}
         className={`pointer-events-auto fixed bottom-4 left-4 ${tutorial ? 'z-[170]' : 'z-[110]'} rounded-2xl border border-cyan-300/15 bg-slate-950/80 p-2.5 text-slate-300 shadow-2xl backdrop-blur-md transition hover:bg-white/10 hover:text-white md:left-5`}
         aria-label={exitLabel}
         title={exitLabel}

@@ -28,3 +28,10 @@ test('test/rehearsal IDs remember a Mock choice across refresh / Back (sessionSt
   assert.match(source, /useEffect\(\(\) => \{ if \(signalMode === 'mock'\) void selectSignalSourceMode\('mock'\); \}, \[\]\);/);
   assert.doesNotMatch(source, /localStorage\.setItem\(TEST_SIGNAL_MODE_KEY/, 'the remembered mode must not outlive the tab or enter durable study storage');
 });
+
+test('game exit control leaves an un-launched fixed-protocol game instead of a silent finishRun()', () => {
+  const game = fs.readFileSync(new URL('../src/app/GameScreen.tsx', import.meta.url), 'utf8');
+  assert.match(game, /onClick=\{\(\) => fixedProtocol && launchedRef\.current \? finishRun\(\) : onExit\(\)\}/);
+  // a launched run still goes through finishRun() so incomplete runs are recorded exactly as before
+  assert.match(game, /const finishRun = \(obstacleSuccess\?: boolean\) => \{/);
+});

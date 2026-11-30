@@ -8,3 +8,5 @@ so the no-GPU game watchdog does not trigger. Each prints `RESULT: PASS` or `RES
   reconnect the stream, Play and reach Submit. Before the fix: FAIL (no stream control; Play and Back to capture disabled).
 - `regress_mock_after_reload.py PID` — test/rehearsal ID in Practice with the rest saved, then refresh: the Mock source must be
   restartable (the Researcher controls are locked during Practice). Before the fix: FAIL (Mock disabled, only Ganglion offered).
+- `regress_game_back.py PID` — browser Back during the practice game, then re-enter: the game screen is restored without a stream
+  and its exit arrow must leave it. Before the fix: FAIL (arrow was a silent no-op).
