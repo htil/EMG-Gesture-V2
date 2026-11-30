@@ -109,6 +109,14 @@ A save problem appears as **"Practice save issue — unresolved"** (with a **Ret
 2. Press **Retry saving practice**. There is **no automatic retry for practice records**; they are retried only by that button, by the next save, or when the next participant ID is submitted. (Measured-data saves do retry automatically on a timer, at most every 15 seconds.) When fixed, the banner clears and held records are delivered once, in order.
 3. If the banner persists, or you are unsure: **leave the Surface out of collection**, keep everything as is, and contact Vincent. Do not attempt a workaround.
 
+## 6a. Refused-record banner (candidate build)
+
+If the server permanently refuses a record that belongs to an EARLIER participant on this browser (HTTP 400/404/409/413/422), the next participant is no longer blocked. The record is moved, not deleted, into the browser's `emg-rejected-records` store, a save alert is posted to the server, and the ID-entry screen shows **"N record(s) from an earlier participant were refused by the server and set aside"** with a **Download refused records** button.
+
+**Do:** press **Download refused records**, keep the file, write down which participant and time, and tell Vincent. Do not clear browser storage. A refusal for the participant being entered, and any temporary failure (network, server error), still blocks entry exactly as in section 6.
+
+Also fixed in this build: a participant who trained, then deleted and re-recorded practice examples, could not rejoin (`400 Training/game needs all retained practice samples`). If a rejoin still fails, treat it as section 6.
+
 ## 7. Test the banner safely (DISPOSABLE test data only)
 
 Use a throwaway folder and a different port, and a TEST ID. **Never do this on a real data folder.**
