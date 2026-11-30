@@ -1,7 +1,8 @@
-import { persistPracticeRecord, acknowledgePracticeRecord, durablePracticePending, durablePracticeRecords, loadPracticeCheckpoint, existingPracticeCompletion } from './durablePractice';
+import { persistPracticeRecord, acknowledgePracticeRecord, discardPendingPracticeRecord, durablePracticePending, durablePracticeRecords, loadPracticeCheckpoint, existingPracticeCompletion } from './durablePractice';
 import type { CollectionItem } from './collection';
 import { collectionId } from './collection';
 import type { ClientSession } from './api';
+import { addRejectedRecord, isPermanentRejection, mayQuarantine, withStatus } from './rejectedRecords';
 
 export interface PracticeSettings { segmentDurationMs: number; preTriggerWindowMs: number; countdownMs: number; activityThreshold: number }
 export interface PracticeRecord {
@@ -19,7 +20,7 @@ function canonical(value: unknown): string {
 async function request(path: string, body?: unknown) {
   const response = await fetch('/api/study/practice' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
   const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || 'Practice could not be saved.');
+  if (!response.ok) throw withStatus(new Error(payload.error || 'Practice could not be saved.'), response.status);
   return payload;
 }
 async function sendPracticeRecord(record: PracticeRecord) {
@@ -31,6 +32,19 @@ async function sendPracticeRecord(record: PracticeRecord) {
   // cannot silently change a waveform, identity, procedure or lineage.
   if (!saved || !Object.keys(record).every(key => canonical(saved[key]) === canonical(record[key]))) throw new Error('Practice read-back did not match. Retry saving.');
   return saved as PracticeRecord;
+}
+function setAsidePracticeRecord(record: PracticeRecord, error: unknown) {
+  try {
+    const reason = error instanceof Error ? error.message : 'Refused by the server.';
+    addRejectedRecord({ at: new Date().toISOString(), source: 'practice', participantId: record.participantId,
+      status: (error as { httpStatus: number }).httpStatus, reason, payload: record });
+    discardPendingPracticeRecord(record);
+    void fetch('/api/study/save-alert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      id: record.participantId, generation: record.generation, sessionId: record.sessionId, round: record.round, condition: record.condition,
+      active: true, pending: durablePracticePending().length, at: new Date().toISOString(),
+      message: `Practice record refused by the server and set aside in the browser: ${reason}`.slice(0, 280) }) }).catch(() => undefined);
+    return true;
+  } catch { return false; }
 }
 let durableDrain: Promise<void> | null = null;
 const unpersisted = new Map<string,PracticeRecord>();
@@ -47,8 +61,14 @@ export function whenPracticeSaved(signal?:AbortSignal): Promise<void> {
     unpersisted.clear();
     while (durablePracticePending().length) {
       const head=durablePracticePending()[0];
-      const saved=await sendPracticeRecord(head);
-      acknowledgePracticeRecord(head,saved);
+      try {
+        const saved=await sendPracticeRecord(head);
+        acknowledgePracticeRecord(head,saved);
+      } catch (error) {
+        // A permanent refusal of ANOTHER participant's record must not block this entry: keep a copy, tell the researcher, move on.
+        if (isPermanentRejection(error) && mayQuarantine(head.participantId) && setAsidePracticeRecord(head, error)) continue;
+        throw error;
+      }
     }
   })().finally(()=>{durableDrain=null;});
   return durableDrain;

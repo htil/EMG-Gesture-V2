@@ -1,6 +1,7 @@
 import { retryCollectionSave, subscribeCollectionStatus, whenCollectionSaved, type CollectionStatus } from './collection';
 import { pendingRoundIntent, persistRoundSession } from './roundTransition';
 import { whenPracticeSaved } from './practiceArchive';
+import { listRejectedRecords, rejectedRecordsFile, setEntryParticipant } from './rejectedRecords';
 import DismissibleNotice from './DismissibleNotice';
 import { CLASSROOM_PROTOCOL, validateClassroomSession, decideGesturePractice, isPilotProtocol } from './api';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -147,6 +148,7 @@ export default function ParticipantGate() {
   const busy = phase !== 'idle';
   const [saveStatus, setSaveStatus] = useState<CollectionStatus>({ pending: 0, error: '' });
   const [saveWaitError, setSaveWaitError] = useState('');
+  const [rejectedCount, setRejectedCount] = useState(() => listRejectedRecords().length);
   const operation = useRef<AbortController | null>(null);
   useEffect(() => {
     const unsubscribe = subscribeCollectionStatus(setSaveStatus);
@@ -175,7 +177,9 @@ export default function ParticipantGate() {
     let unsubscribe = () => {};
     let timer: number | undefined;
     try {
-      if (retry) void retryCollectionSave();
+      // While this ID is being entered, records the server permanently refused for OTHER participants are set aside instead of blocking entry.
+      setEntryParticipant(id);
+      await retryCollectionSave();
       unsubscribe = subscribeCollectionStatus(status => {
         if (status.error) owner.abort(new Error(status.error));
       });
@@ -223,6 +227,8 @@ export default function ParticipantGate() {
         else setSaveWaitError(message);
       }
     } finally {
+      setEntryParticipant(null);
+      setRejectedCount(listRejectedRecords().length);
       window.clearTimeout(timer);
       unsubscribe();
       if (operation.current === owner) { operation.current = null; setPhase('idle'); }
@@ -275,6 +281,14 @@ export default function ParticipantGate() {
             </>}
           </fieldset>
           <DismissibleNotice message={error} summary="Participant access issue" resetKey={busy} className="mt-3" />
+          {rejectedCount > 0 && <section role="status" aria-label="Refused records set aside" className="mt-3 rounded-xl border border-amber-300/40 bg-amber-300/10 p-4 text-sm leading-6 text-amber-100">
+            <p className="font-medium">{rejectedCount} record(s) from an earlier participant were refused by the server and set aside</p>
+            <p className="mt-2">They did not block this entry and were not deleted. Download them for the researcher; they stay in this browser until cleared by a researcher.</p>
+            <button type="button" onClick={() => {
+              const url = URL.createObjectURL(new Blob([rejectedRecordsFile()], { type: 'application/json' }));
+              const link = document.createElement('a'); link.href = url; link.download = 'refused-records.json'; link.click(); URL.revokeObjectURL(url);
+            }} className="mt-3 rounded-xl border border-amber-200/40 px-4 py-2">Download refused records</button>
+          </section>}
           {(saveStatus.pending > 0 || saveStatus.error || saveWaitError) && <section role="alert" aria-label="Earlier recordings are waiting to save" className="mt-3 rounded-xl border border-amber-300/40 bg-amber-300/10 p-4 text-sm text-amber-100">
             <p className="font-medium">Earlier recordings are blocking entry</p>
             <p className="mt-2">{saveStatus.error || saveWaitError || 'Waiting for the server to acknowledge earlier recordings.'}</p>
