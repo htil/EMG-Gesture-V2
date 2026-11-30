@@ -47,10 +47,11 @@ with sync_playwright() as p:
         btn = r.pg.locator('button:has-text("Space")').first
         btn.click(); r.adv(7000, 0.8)                         # 4th capture recorded locally; its POST is held
         shown = r.saved_count()
+        HOLD[0] = False   # the network works again once the page is back; only the dead page's POST was lost
         print('   --- reload ---', flush=True)
         r.pg.reload(); r.pg.wait_for_load_state('load'); r.pause(); c.wait_stable(); r.adv(3000, 2)
         HOLD[0] = False
-        r.pg.unroute('**/api/study/practice')
+        # keep the route installed (HOLD is off): unrouting while the restore POSTs are in flight would drop them
         c.ensure_in_session(); c.ensure_live(); r.adv(3000, 1.5); r.settle(3000, 2)
         after = r.saved_count()
         srv = counts(PID).get('practice/sample', 0)

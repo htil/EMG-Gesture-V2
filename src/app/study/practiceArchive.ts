@@ -132,7 +132,7 @@ export class PracticeArchive {
   }
   enqueue(record: PracticeRecord) {
     if(!this.pending.some(r=>r.id===record.id)&&!this.saved.some(r=>r.id===record.id)) this.pending.push(record);
-    if(this.rest.flowVersion===5) unpersisted.set(record.id,record);
+    if(this.rest.flowVersion===5) { unpersisted.set(record.id,record); try{persistPracticeRecord(record);}catch{/* the send path persists again and reports the failure */} } // durable now, not when it reaches the head of the queue: a refresh behind a slow save must not lose it
     this.changed();
     return this.flush();
   }
