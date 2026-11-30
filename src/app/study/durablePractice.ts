@@ -47,3 +47,10 @@ export function loadPracticeCheckpoint(rest: PracticeRecord): PracticeCheckpoint
 export function existingPracticeCompletion(rest: PracticeRecord) {
   return [...read().pending,...read().records].find(r=>r.kind==='completed'&&practiceScope(r)===practiceScope(rest))??null;
 }
+/** Remove a record the server permanently refused from the pending queue (its copy is kept in the rejected-records store). */
+export function discardPendingPracticeRecord(record: PracticeRecord) {
+  const j=read();
+  const index=j.pending.findIndex(r=>r.id===record.id);
+  if(index<0) return;
+  j.pending.splice(index,1);write(j);
+}

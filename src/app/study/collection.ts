@@ -8,6 +8,7 @@ import type {
   TrainingRun,
 } from './api';
 import type { StoredGameRun } from './gameHandoff';
+import { addRejectedRecord, isPermanentRejection, mayQuarantine, withStatus } from './rejectedRecords';
 
 export type CollectionEventType =
   | 'capture_started'
@@ -229,7 +230,7 @@ async function postCollection(participantId: string, items: CollectionItem[]) {
   });
   const text = await response.text();
   const payload = text ? JSON.parse(text) as { error?: string; ok?: boolean; acceptedCount?: number } : {};
-  if (!response.ok) throw new Error(payload.error || 'Study data could not be saved.');
+  if (!response.ok) throw withStatus(new Error(payload.error || 'Study data could not be saved.'), response.status);
   if (payload.ok !== true || payload.acceptedCount !== items.length) throw new Error('Study data batch was not completely acknowledged; all records remain queued.');
 }
 
@@ -244,7 +245,7 @@ function alertScope(item: CollectionItem) {
   return { generation: generationOf(item), ...(r.sessionId && r.round && r.condition
     ? { sessionId: r.sessionId, round: r.round, condition: r.condition } : {}) };
 }
-async function postSaveAlert(participantId: string, scope: ReturnType<typeof alertScope>, active: boolean) {
+async function postSaveAlert(participantId: string, scope: ReturnType<typeof alertScope>, active: boolean, message = 'Study data is still not saving.') {
   await fetch('/api/study/save-alert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -254,7 +255,7 @@ async function postSaveAlert(participantId: string, scope: ReturnType<typeof ale
       active,
       pending: queue.length,
       at: new Date().toISOString(),
-      message: 'Study data is still not saving.',
+      message,
     }),
   });
 }
@@ -301,6 +302,25 @@ async function flush() {
       });
     }
   } catch (error) {
+    let setAside = false;
+    if (isPermanentRejection(error) && mayQuarantine(participantId)) {
+      // The server will never accept this batch and it belongs to a participant who is not being entered now: keep a copy
+      // in the rejected store, tell the researcher, and stop it from blocking everyone else.
+      try {
+        const reason = error instanceof Error ? error.message : 'Refused by the server.';
+        const status = (error as { httpStatus: number }).httpStatus;
+        const at = new Date().toISOString();
+        for (const entry of queue.slice(0, count)) addRejectedRecord({ at, source: 'collection', participantId, status, reason, payload: entry.item });
+        queue.splice(0, count);
+        saveError = '';
+        failureCount = 0;
+        persistQueue();
+        notify();
+        void postSaveAlert(participantId, scope, true, `${count} record(s) refused by the server and set aside in the browser: ${reason}`.slice(0, 280)).catch(() => undefined);
+        setAside = true;
+      } catch { /* could not keep a copy: leave the batch queued and fall through to the normal blocking error */ }
+    }
+    if (!setAside) {
     saveError = error instanceof Error ? error.message : 'Study data could not be saved.';
     failureCount += 1;
     persistQueue();
@@ -310,6 +330,7 @@ async function flush() {
       void postSaveAlert(participantId, scope, true).catch(() => undefined);
     }
     scheduleRetry();
+    }
   } finally {
     flushing = false;
   }

@@ -458,6 +458,25 @@ function ModelStatusNote({ state }: { state: ConditionModelState }) {
   );
 }
 
+// Test/rehearsal IDs choose Mock in the Researcher controls, which are locked once practice starts. The hook's source mode is
+// in-memory only, so a refresh / Back reset it to Ganglion and a test participant could not choose Mock again. Remember the choice
+// for this browser tab only (sessionStorage); real participants are never affected.
+const TEST_SIGNAL_MODE_KEY = 'emg-test-signal-mode';
+function rememberedTestSignalMode(session: ClientSession | null): SignalSourceMode {
+  if (session?.isTestParticipant !== true) return 'live';
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TEST_SIGNAL_MODE_KEY) ?? 'null') as { participantId?: string; mode?: string } | null;
+    return saved?.participantId === session.participantId && saved.mode === 'mock' ? 'mock' : 'live';
+  } catch { return 'live'; }
+}
+function rememberTestSignalMode(session: ClientSession | null, mode: SignalSourceMode) {
+  if (session?.isTestParticipant !== true) return;
+  try {
+    if (mode === 'mock') sessionStorage.setItem(TEST_SIGNAL_MODE_KEY, JSON.stringify({ participantId: session.participantId, mode }));
+    else sessionStorage.removeItem(TEST_SIGNAL_MODE_KEY);
+  } catch { /* convenience only; never a receipt */ }
+}
+
 export default function StudySession() {
   const [scopeEpoch, setScopeEpoch] = useState(0);
   return <ScopedStudySession key={scopeEpoch} onNextScope={() => setScopeEpoch(n => n + 1)} />;
@@ -550,7 +569,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
   }, []);
   const [calibrationState, setCalibrationState] = useState<{ scope: string; epoch: number; value: FrozenCalibration } | null>(null);
   const [recalibrating, setRecalibrating] = useState(false);
-  const [signalMode, setSignalMode] = useState<SignalSourceMode>('live');
+  const [signalMode, setSignalMode] = useState<SignalSourceMode>(() => rememberedTestSignalMode(loadClientSession()));
   const [channelIndex, setChannelIndex] = useState(0);
   const [segmentDurationMs, setSegmentDurationMs] = useState(DEFAULT_SEGMENT_DURATION_MS);
   const [preTriggerWindowMs, setPreTriggerWindowMs] = useState(DEFAULT_PRE_TRIGGER_WINDOW_MS);
@@ -642,6 +661,14 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
     freezeDisplayScale,
     getDisplayValueForNormalizedActivity,
   } = useSignalSource(generateMockSignalValue, DISPLAY_WINDOW_MS, channelIndex, 1);
+
+  const chooseSignalMode = (mode: SignalSourceMode) => {
+    setSignalMode(mode);
+    rememberTestSignalMode(sessionRef.current ?? session, mode);
+    void selectSignalSourceMode(mode);
+  };
+  // Re-apply a remembered Mock choice to the hook's own (in-memory) source mode after a refresh / Back.
+  useEffect(() => { if (signalMode === 'mock') void selectSignalSourceMode('mock'); }, []);
 
   const calibrationScope = `${session?.participantId}:${session?.experimentId}:${session?.sessionId}:${session?.generation}:${session?.round}:${session?.condition}:${signalMode}:${channelIndex}`;
   const calibration = isStreaming && calibrationState?.scope === calibrationScope && calibrationState.epoch === streamEpoch ? calibrationState.value : null;
@@ -1941,7 +1968,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
           session={session} points={recordingSignalData} streaming={isStreaming} source={signalMode} channel={channelIndex}
           settings={{ segmentDurationMs, preTriggerWindowMs, countdownMs, activityThreshold }}
           bluetoothAvailable={isBluetoothAvailable} connectionMessage={liveConnectionMessage}
-          onSource={(mode) => { setSignalMode(mode); void selectSignalSourceMode(mode); }}
+          onSource={chooseSignalMode}
           onStream={() => void toggleStream()} onCue={setPracticeCue}
           renderSignal={(view) => <LivePanel signalData={signalData} recordingSignalData={recordingSignalData}
             isRecording={view.active} recordingStartTime={view.start} recordingProgress={view.progress}
@@ -2145,10 +2172,7 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
                       key={mode}
                       type="button"
                       disabled={mode === 'live' && !isBluetoothAvailable}
-                      onClick={() => {
-                        setSignalMode(mode);
-                        void selectSignalSourceMode(mode);
-                      }}
+                      onClick={() => chooseSignalMode(mode)}
                       className={`rounded-xl border px-3 py-2 text-xs ${signalMode === mode ? 'border-cyan-300/30 bg-cyan-300/10 text-cyan-100' : 'border-white/25 text-slate-400'} disabled:opacity-30`}
                     >
                       {mode === 'mock' ? 'Mock' : 'Ganglion'}
@@ -2258,6 +2282,15 @@ function ScopedStudySession({ onNextScope }: { onNextScope: () => void }) {
               </section>
             )}
             {datasetLocked && <p className="text-sm text-amber-100">Official dataset locked. Review is read-only; replay cannot add examples or retrain the official model.</p>}
+            {/* After a refresh / Back the stream is idle but the locked dataset hides the capture screen (the only other place with a
+                stream control), so Play could never become enabled. Offer the same stream toggle here; it changes no data. */}
+            {datasetLocked && !streamReady && <section role="status" aria-label="Reconnect signal to play" className="rounded-2xl border border-amber-200/30 p-4 text-sm text-amber-100">
+              <p>The signal is not connected. Reconnect it to play. Your locked examples and model are kept.</p>
+              <button type="button" disabled={liveConnectionStatus === 'connecting' || (!!recoveryError && !isStreaming)} onClick={() => void toggleStream()} className="mt-3 rounded-xl bg-cyan-300 px-4 py-2.5 text-xs font-medium text-slate-950 disabled:opacity-50">
+                {signalMode === 'live' ? 'Connect device' : 'Start mock stream'}
+              </button>
+              <DismissibleNotice summary="Connection problem" message={liveConnectionStatus === 'error' ? liveConnectionMessage : ''} className="mt-3" />
+            </section>}
             {modelState && <ModelStatusNote state={modelState} />}
             <div className="flex flex-wrap gap-2">
               {quotas.map((row) => (
