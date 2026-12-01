@@ -117,6 +117,12 @@ If the server permanently refuses a record that belongs to an EARLIER participan
 
 Also fixed in this build: a participant who trained, then deleted and re-recorded practice examples, could not rejoin (`400 Training/game needs all retained practice samples`). If a rejoin still fails, treat it as section 6.
 
+## 6b. Open entry (Start button), candidate-2
+
+Off by default. Admin page, classroom experiment: **Open entry (Start button)** checkbox. When ON, the participant screen shows **Start**; pressing it hands the participant the next unused issued ID (real IDs before test IDs; none is given out twice) and goes straight into the app. The ID is shown in the page header for the whole session; tell participants to remember or note it. **I already have an ID** opens the ID box; after typing, the app asks **Continue as X07?** and says whether the ID is new, in progress or finished.
+
+Claimed IDs are listed in the same admin panel with the claim time. An ID that was claimed but never started shows a **Release** button, which hands it out again; started IDs cannot be released. If every issued ID is claimed, Start says "No unused IDs are left. Ask a researcher." Turn the checkbox off to return to typed IDs.
+
 ## 7. Test the banner safely (DISPOSABLE test data only)
 
 Use a throwaway folder and a different port, and a TEST ID. **Never do this on a real data folder.**
