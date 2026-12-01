@@ -370,6 +370,10 @@ export function joinStudy(id: string) {
   });
 }
 
+export function openEntryStatus() { return request<{ open: boolean }>('/api/study/entry'); }
+export function claimNextId() { return request<{ id: string }>('/api/study/entry/claim', { method: 'POST', body: JSON.stringify({}) }); }
+export function lookupId(id: string) { return request<{ id: string; state: 'new' | 'in progress' | 'finished' }>('/api/study/entry/lookup', { method: 'POST', body: JSON.stringify({ id }) }); }
+
 export interface NextRoundSource {
   id: string; experimentId: string; generation: number; condition: Assignment;
   fromRound: number; fromSessionId: string; requestId: string; finalizationReceiptDigest: string;

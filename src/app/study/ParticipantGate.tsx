@@ -3,7 +3,7 @@ import { pendingRoundIntent, persistRoundSession } from './roundTransition';
 import { whenPracticeSaved } from './practiceArchive';
 import { listRejectedRecords, rejectedRecordsFile, setEntryParticipant } from './rejectedRecords';
 import DismissibleNotice from './DismissibleNotice';
-import { CLASSROOM_PROTOCOL, validateClassroomSession, decideGesturePractice, isPilotProtocol } from './api';
+import { CLASSROOM_PROTOCOL, validateClassroomSession, decideGesturePractice, isPilotProtocol, openEntryStatus, claimNextId, lookupId } from './api';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { Activity, ArrowRight } from 'lucide-react';
@@ -148,6 +148,11 @@ export default function ParticipantGate() {
   const busy = phase !== 'idle';
   const [saveStatus, setSaveStatus] = useState<CollectionStatus>({ pending: 0, error: '' });
   const [saveWaitError, setSaveWaitError] = useState('');
+  // Open entry (researcher switch): Start claims the next unused ID; typing an ID is the "I already have an ID" path.
+  const [openEntry, setOpenEntry] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [confirmFor, setConfirmFor] = useState<{ id: string; state: string } | null>(null);
+  useEffect(() => { let live = true; openEntryStatus().then(r => { if (live) setOpenEntry(r.open); }).catch(() => undefined); return () => { live = false; }; }, []);
   const [rejectedCount, setRejectedCount] = useState(() => listRejectedRecords().length);
   const operation = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -159,14 +164,21 @@ export default function ParticipantGate() {
     operation.current = null;
   }, []);
 
-  const submit = async (event: FormEvent, retry = false) => {
+  const submit = async (event: FormEvent, retry = false, forcedId?: string, confirmed = false) => {
     event.preventDefault();
     if (operation.current) return;
-    const id = participantId.trim();
+    const id = (forcedId ?? participantId).trim();
     if (!id) {
       setError('Enter the ID you were given.');
       return;
     }
+    if (openEntry && !confirmed && !retry && forcedId === undefined) {
+      // Typed ID in open-entry mode: show who this ID is before opening it, so a mistyped ID cannot silently join someone else's session.
+      try { const found = await lookupId(id); setConfirmFor({ id: found.id, state: found.state }); setError(''); }
+      catch (lookupError) { setError(lookupError instanceof Error ? lookupError.message : 'That ID could not be checked.'); }
+      return;
+    }
+    setConfirmFor(null);
     const owner = new AbortController();
     operation.current = owner;
     setPhase('saving');
@@ -235,6 +247,17 @@ export default function ParticipantGate() {
     }
   };
 
+  const start = async (event: FormEvent) => {
+    event.preventDefault();
+    if (operation.current) return;
+    setError(''); setSaveWaitError('');
+    try {
+      const claimed = await claimNextId();
+      setParticipantId(claimed.id);
+      await submit(event, false, claimed.id, true);
+    } catch (claimError) { setError(claimError instanceof Error ? claimError.message : 'Could not start. Ask a researcher.'); }
+  };
+
   return (
     <div className="min-h-screen bg-[#050812] text-slate-100">
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -253,6 +276,12 @@ export default function ParticipantGate() {
         </div>
 
         <form onSubmit={(event) => void submit(event)} className="rounded-[28px] border border-white/10 bg-slate-950/70 p-6 shadow-2xl backdrop-blur-xl">
+          {openEntry && !typing && <div className="mb-2">
+            <button type="button" disabled={busy} onClick={event => void start(event)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-cyan-300 px-5 py-4 text-base font-medium text-slate-950 hover:bg-cyan-200 disabled:opacity-50">Start</button>
+            <button type="button" disabled={busy} onClick={() => setTyping(true)} className="mt-3 w-full text-center text-sm text-slate-400 underline">I already have an ID</button>
+          </div>}
+          {(!openEntry || typing) && <>
+          {openEntry && <button type="button" onClick={() => { setTyping(false); setConfirmFor(null); }} className="mb-3 text-sm text-slate-400 underline">Back to Start</button>}
           <label htmlFor="participant-id" className="text-xs font-medium uppercase tracking-[0.18em] text-slate-500">
             Participant ID
           </label>
@@ -280,6 +309,15 @@ export default function ParticipantGate() {
               <input aria-label="Practice decision reason" value={decisionReason} onChange={event=>setDecisionReason(event.target.value)} className="rounded bg-slate-800 p-2" />
             </>}
           </fieldset>
+          </>}
+          {confirmFor && <section role="alert" aria-label="Confirm ID" className="mt-3 rounded-xl border border-cyan-300/40 bg-cyan-300/10 p-4 text-sm leading-6">
+            <p className="font-medium">Continue as {confirmFor.id}?</p>
+            <p className="mt-1">{confirmFor.state === 'new' ? 'This ID has not been used yet.' : confirmFor.state === 'finished' ? 'This ID has already finished.' : 'This ID is in progress; you will continue where it left off.'}</p>
+            <div className="mt-3 flex gap-3">
+              <button type="button" disabled={busy} onClick={event => void submit(event, false, confirmFor.id, true)} className="rounded-xl bg-cyan-300 px-4 py-2 text-slate-950">Yes, continue</button>
+              <button type="button" onClick={() => setConfirmFor(null)} className="rounded-xl border border-white/20 px-4 py-2">No, change it</button>
+            </div>
+          </section>}
           <DismissibleNotice message={error} summary="Participant access issue" resetKey={busy} className="mt-3" />
           {rejectedCount > 0 && <section role="status" aria-label="Refused records set aside" className="mt-3 rounded-xl border border-amber-300/40 bg-amber-300/10 p-4 text-sm leading-6 text-amber-100">
             <p className="font-medium">{rejectedCount} record(s) from an earlier participant were refused by the server and set aside</p>
@@ -300,14 +338,14 @@ export default function ParticipantGate() {
               This session is already finished. You can close the page.
             </p>
           )}
-          <button
+          {(!openEntry || typing) && <button
             type="submit"
             disabled={busy}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-cyan-300 px-5 py-3.5 text-sm font-medium text-slate-950 transition hover:bg-cyan-200 disabled:opacity-50"
           >
             {phase === 'saving' ? 'Waiting for earlier saves' : phase === 'checking' ? 'Checking ID' : 'Continue'}
             {!busy && <ArrowRight className="h-4 w-4" />}
-          </button>
+          </button>}
         </form>
       </main>
     </div>

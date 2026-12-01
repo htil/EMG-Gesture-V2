@@ -401,6 +401,8 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
   const roundsPath = path.join(dataDir, 'rounds.csv');
   const settingsPath = path.join(dataDir, 'settings.json');
   const sessionsDir = path.join(dataDir, 'sessions');
+  const openEntryFile = path.join(dataDir, 'open-entry.json');
+  const readOpenEntry = () => { const e = readJson(openEntryFile) ?? {}; return { open: e.open === true, claims: e.claims && typeof e.claims === 'object' ? e.claims : {} }; };
 
   const load = () => {
     const classroomExperiments=readClassroomTable(dataDir,'experiments'),classroomParticipants=readClassroomTable(dataDir,'participants');
@@ -1061,6 +1063,47 @@ export function createStudyDesk(dataDir, {finalizationFault = () => {}, roundAdv
         const response={repeatRoundsVersion:1,participantId:p.id,experimentId:p.experiment_id,generation:participantGeneration(p),condition:p.condition,fromRound:body.fromRound,fromSessionId:body.fromSessionId,round,sessionId,status:'in_progress',requestId:body.requestId};
         const journal=writeAdvance(file,{request:{...body},before:{...p},after,visit,checkpoint,sourceFiles:sourceFiles(p,body.fromSessionId),createdAt:nowIso(),response});
         roundAdvanceFault('after-intent');publishAdvance(file,journal,state);return {status:200,body:response};
+      }
+
+      // ---- Open entry: a participant presses Start and the server hands out the next unused, already-issued ID.
+      // Off by default; a researcher turns it on. Same IDs, conditions and sequences as before; only the typing is removed.
+      if (route === 'GET /entry') return { status: 200, body: { open: readOpenEntry().open === true } };
+      if (route === 'POST /entry/open') {
+        requireAdmin(headers, state);
+        const next = { ...readOpenEntry(), open: body.open === true };
+        writeJsonAtomic(openEntryFile, next);
+        return { status: 200, body: { open: next.open } };
+      }
+      if (route === 'POST /entry/claim') {
+        const entry = readOpenEntry();
+        if (entry.open !== true) throw Object.assign(new Error('Open entry is not turned on. Enter your ID.'), { status: 403 });
+        const usable = state.participants.filter(p => isClassroom(p) && p.status === 'assigned' && !entry.claims[p.id]
+          && findExperiment(state, p.experiment_id)?.status === 'active');
+        usable.sort((a, b) => (isTestParticipant(a) ? 1 : 0) - (isTestParticipant(b) ? 1 : 0) || String(a.id).localeCompare(String(b.id)));
+        const picked = usable[0];
+        if (!picked) throw Object.assign(new Error('No unused IDs are left. Ask a researcher.'), { status: 409 });
+        entry.claims[picked.id] = { at: nowIso() };
+        writeJsonAtomic(openEntryFile, entry);   // handle() is synchronous: two participants can never get the same ID
+        return { status: 200, body: { id: picked.id } };
+      }
+      if (route === 'POST /entry/lookup') {
+        const id = normalizeId(body.id), p = state.participants.find(x => x.id === id);
+        if (!p) throw Object.assign(new Error('That ID was not recognized.'), { status: 404 });
+        return { status: 200, body: { id: p.id, state: p.status === 'assigned' ? 'new' : p.status === 'completed' ? 'finished' : 'in progress' } };
+      }
+      if (route === 'GET /entry/claims') {
+        requireAdmin(headers, state);
+        const entry = readOpenEntry();
+        return { status: 200, body: { open: entry.open === true, claims: Object.entries(entry.claims).map(([id, c]) => ({ id, at: c.at, status: state.participants.find(p => p.id === id)?.status ?? 'unknown' })) } };
+      }
+      if (route === 'POST /entry/release') {
+        requireAdmin(headers, state);
+        const id = normalizeId(body.id), p = state.participants.find(x => x.id === id), entry = readOpenEntry();
+        if (!p || !entry.claims[id]) throw Object.assign(new Error('That ID is not claimed.'), { status: 404 });
+        if (p.status !== 'assigned') throw Object.assign(new Error('That participant has already started; it cannot be released.'), { status: 409 });
+        delete entry.claims[id];
+        writeJsonAtomic(openEntryFile, entry);
+        return { status: 200, body: { released: id } };
       }
 
       if (route === 'POST /join') {

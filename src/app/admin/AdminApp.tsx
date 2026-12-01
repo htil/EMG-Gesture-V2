@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import DarkSelect from '../study/DarkSelect';
+import OpenEntryPanel from './OpenEntryPanel';
 import { ClassroomConfiguration, ClassroomSessionForm, OfflineSurfaceSetup, CLASSROOM_PROTOCOL, displayId, isRehearsalSurface, type SurfaceIdentity } from './ClassroomSetup';
 import {
   clearAdminPin,
@@ -644,6 +645,8 @@ export default function AdminApp() {
                 <p className="mt-3 text-xs text-slate-500">Recovery status reflects the last server response. Participant-browser pending saves are not visible here.</p>
               </div>
             </section>
+
+            {classroomProtocol && <OpenEntryPanel pin={pin} />}
 
             <section className="rounded-[28px] border border-white/10 p-5">
               <h2 className="text-sm font-medium text-white">Completed rounds</h2>
